@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ForceReply
+from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telegram.ext import (
     ApplicationBuilder, CommandHandler,
     CallbackQueryHandler, ContextTypes,
@@ -23,6 +24,7 @@ from bot.activity import ActivityMixin
 from bot.approval import ApprovalMixin
 from bot.channels import ChannelMixin
 from bot.commands import CommandsMixin
+from bot.delivery import DeliveryMixin
 from bot.setup import SetupMixin
 from bot.timelimits import TimeLimitMixin
 from data.child_store import ChildStore
@@ -39,8 +41,22 @@ from i18n import (
 
 logger = logging.getLogger(__name__)
 
+START_RETRY_INTERVAL = 30  # seconds between attempts to connect a bot that could not start
 
-class BrainRotGuardBot(SetupMixin, ApprovalMixin, ChannelMixin, TimeLimitMixin, CommandsMixin, ActivityMixin):
+
+def _telegram_unreachable(error: Exception) -> bool:
+    """Whether this error means Telegram could not be reached, as opposed to Telegram saying no."""
+    if isinstance(error, BadRequest):  # an answer from Telegram, though a subclass of NetworkError
+        return False
+    if isinstance(error, (NetworkError, RetryAfter)):
+        return True
+    # A reply that is not JSON, such as the HTML error page of a gateway that is down,
+    # raises the base class itself. Its other subclasses are all answers from Telegram.
+    return type(error) is TelegramError
+
+
+class BrainRotGuardBot(SetupMixin, ApprovalMixin, DeliveryMixin, ChannelMixin, TimeLimitMixin, CommandsMixin,
+                       ActivityMixin):
     """Telegram bot for parent video approval."""
 
     def __init__(self, bot_token: str, admin_chat_id: str, video_store, config=None,
@@ -59,6 +75,17 @@ class BrainRotGuardBot(SetupMixin, ApprovalMixin, ChannelMixin, TimeLimitMixin, 
         self.on_channel_change = None  # callback when channel lists change
         self.on_video_change = None  # callback when video status changes
         self._update_check_task = None  # background version check loop
+        self._start_retry_task = None  # keeps trying to connect while Telegram is unreachable
+        # (profile_id, video_id) -> message id of a card that was sent but could not be recorded
+        self._unrecorded_cards: dict[tuple[str, str], Optional[int]] = {}
+        # (profile_id, video_id) -> time.monotonic() when a card went out without being confirmed in time
+        self._unconfirmed_cards: dict[tuple[str, str], float] = {}
+        # (profile_id, video_id) of a reminder that was sent but could not be recorded
+        self._unrecorded_reminders: set[tuple[str, str]] = set()
+        self._delivery_task = None  # the loop that delivers requests
+        self._delivery_wake = None  # set to make that loop run a pass now; None while it is not running
+        self._delivery_failures: dict[tuple[str, str], int] = {}  # (profile_id, video_id) -> failed tries
+        self._delivery_tasks: set = set()  # fresh cards being sent
         # Load starter channels
         from data.starter_channels import load_starter_channels
         self._starter_channels = load_starter_channels(starter_channels_path)
@@ -227,9 +254,8 @@ class BrainRotGuardBot(SetupMixin, ApprovalMixin, ChannelMixin, TimeLimitMixin, 
                 logger.debug(f"Background channel resolve failed for {channel_name}: {e}")
         asyncio.create_task(_resolve())
 
-    async def start(self) -> None:
-        """Start the bot."""
-        logger.info("Starting BrainRotGuard bot...")
+    def _build_application(self):
+        """Build the Telegram application and its HTTP client. Makes no network call."""
         from telegram.request import HTTPXRequest
         request = HTTPXRequest(
             connect_timeout=10.0, read_timeout=15.0, write_timeout=15.0,
@@ -240,42 +266,65 @@ class BrainRotGuardBot(SetupMixin, ApprovalMixin, ChannelMixin, TimeLimitMixin, 
         if api_url:
             # Custom Bot API server / relay: same path layout as api.telegram.org
             builder = builder.base_url(f"{api_url}/bot").base_file_url(f"{api_url}/file/bot")
-            logger.info(f"Using custom Telegram API server: {urlparse(api_url).hostname}")
-        self._app = builder.build()
+        app = builder.build()
 
-        self._app.add_handler(CommandHandler("start", self._cmd_start))
-        self._app.add_handler(CommandHandler("help", self._cmd_help))
-        self._app.add_handler(CommandHandler("pending", self._cmd_pending))
-        self._app.add_handler(CommandHandler("approved", self._cmd_approved))
-        self._app.add_handler(CommandHandler("stats", self._cmd_stats))
-        self._app.add_handler(CommandHandler("logs", self._cmd_logs))
-        self._app.add_handler(CommandHandler("channel", self._cmd_channel))
-        self._app.add_handler(CommandHandler("search", self._cmd_search))
-        self._app.add_handler(CommandHandler("filter", self._cmd_filter))
-        self._app.add_handler(CommandHandler("watch", self._cmd_watch))
-        self._app.add_handler(CommandHandler("time", self._cmd_timelimit))
-        self._app.add_handler(CommandHandler("changelog", self._cmd_changelog))
-        self._app.add_handler(CommandHandler("shorts", self._cmd_shorts))
-        self._app.add_handler(CommandHandler("searchmode", self._cmd_searchmode))
-        self._app.add_handler(CommandHandler("autoload", self._cmd_autoload))
-        self._app.add_handler(CommandHandler("child", self._cmd_child))
-        self._app.add_handler(CommandHandler("setup", self._cmd_setup))
-        self._app.add_handler(MessageHandler(
+        app.add_handler(CommandHandler("start", self._cmd_start))
+        app.add_handler(CommandHandler("help", self._cmd_help))
+        app.add_handler(CommandHandler("pending", self._cmd_pending))
+        app.add_handler(CommandHandler("approved", self._cmd_approved))
+        app.add_handler(CommandHandler("stats", self._cmd_stats))
+        app.add_handler(CommandHandler("logs", self._cmd_logs))
+        app.add_handler(CommandHandler("channel", self._cmd_channel))
+        app.add_handler(CommandHandler("search", self._cmd_search))
+        app.add_handler(CommandHandler("filter", self._cmd_filter))
+        app.add_handler(CommandHandler("watch", self._cmd_watch))
+        app.add_handler(CommandHandler("time", self._cmd_timelimit))
+        app.add_handler(CommandHandler("changelog", self._cmd_changelog))
+        app.add_handler(CommandHandler("shorts", self._cmd_shorts))
+        app.add_handler(CommandHandler("searchmode", self._cmd_searchmode))
+        app.add_handler(CommandHandler("autoload", self._cmd_autoload))
+        app.add_handler(CommandHandler("child", self._cmd_child))
+        app.add_handler(CommandHandler("setup", self._cmd_setup))
+        app.add_handler(MessageHandler(
             filters.Regex(r'^/revoke_[a-zA-Z0-9_]{11}$'), self._cmd_revoke,
         ))
-        self._app.add_handler(MessageHandler(
+        app.add_handler(MessageHandler(
             filters.TEXT & ~filters.COMMAND, self._handle_wizard_reply,
         ))
-        self._app.add_handler(CallbackQueryHandler(self._handle_callback))
+        app.add_handler(CallbackQueryHandler(self._handle_callback))
+        return app, request
 
-        await self._app.initialize()
-        await self._app.start()
-        await self._app.updater.start_polling(drop_pending_updates=True)
+    async def start(self, *, retrying: bool = False) -> None:
+        """Make one attempt to start the bot.
+
+        Raises if it fails, and leaves nothing behind, so it can be called again.
+        Once the bot is connected nothing raises: a caller that tries again after
+        a failure would start a second bot beside the first.
+        """
+        if not retrying:
+            logger.info("Starting BrainRotGuard bot...")
+            api_url = self.config.telegram.api_url if self.config else ""
+            if api_url:
+                logger.info(f"Using custom Telegram API server: {urlparse(api_url).hostname}")
+
+        app, request = self._build_application()
+        try:
+            await app.initialize()
+            await app.start()
+            # bootstrap_retries is explicit because the library's default differs by
+            # version: 20.x retries for ever inside this call instead of failing.
+            await app.updater.start_polling(drop_pending_updates=True, bootstrap_retries=0)
+        except BaseException:  # a cancelled start has to clean up too
+            await self._discard_application(app, request)
+            raise
+        # Set only now: the rest of the bot reads it as "the bot has started".
+        self._app = app
         logger.info("BrainRotGuard bot started")
+        self._start_delivery()
 
         # First-run: send setup hub if channel list is empty
-        if not self.video_store.get_channel_handles_set():
-            try:
+        try:
+            if not self.video_store.get_channel_handles_set():
                 chat_id = self.admin_chat_target
                 text, markup = self._build_setup_hub(chat_id)
                 msg = await self._app.bot.send_message(
@@ -289,15 +338,78 @@ class BrainRotGuardBot(SetupMixin, ApprovalMixin, ChannelMixin, TimeLimitMixin, 
                     "hub_message_id": msg.message_id,
                 }
                 logger.info("Sent setup hub to admin (first run)")
-            except Exception as e:
-                logger.error(f"Failed to send first-run message: {e}")
+        except Exception as e:
+            logger.error(f"Failed to send first-run message: {e}")
 
         self._update_check_task = asyncio.create_task(self._version_check_loop())
 
+    async def _discard_application(self, app, request) -> None:
+        """Stop and close whatever a failed start had begun."""
+        # Asking a part that is not running to stop raises, which is expected here.
+        # The HTTP client is closed by itself because shutting down an application
+        # that never finished initializing does nothing and leaves it open.
+        for step in (app.updater.stop, app.stop, app.shutdown, request.shutdown):
+            try:
+                await step()
+            except Exception as e:
+                logger.debug(f"While discarding a failed start: {e}")
+
+    async def start_and_keep_trying(self) -> bool:
+        """Start the bot, or keep trying in the background if Telegram cannot be reached.
+
+        Returns True if the bot is connected, False if it is still being tried. Any
+        other failure, such as a bot token Telegram rejects, is raised.
+        """
+        try:
+            await self.start()
+        except Exception as e:
+            if not _telegram_unreachable(e):
+                raise
+            logger.warning(
+                f"Cannot reach Telegram ({e}). Starting without the bot; "
+                f"trying again every {START_RETRY_INTERVAL} seconds."
+            )
+            self._start_retry_task = asyncio.create_task(self._keep_trying_to_start(type(e)))
+            return False
+        return True
+
+    async def _keep_trying_to_start(self, last_failure: type) -> None:
+        """Try to start the bot until it works or stop() is called.
+
+        Every failure is retried, whatever its kind: the web app is running by now
+        and must not be brought down from here.
+        """
+        attempts = 1  # the one start_and_keep_trying() made
+        while self._start_retry_task:  # stop() clears it
+            await asyncio.sleep(START_RETRY_INTERVAL)
+            attempts += 1
+            try:
+                await self.start(retrying=True)
+            except Exception as e:
+                if type(e) is last_failure:
+                    logger.debug(f"Attempt {attempts} to start the bot failed the same way")
+                elif _telegram_unreachable(e):
+                    logger.warning(f"Still cannot reach Telegram: {e}")
+                else:
+                    # The class name only: the text of a rejected-token error contains the token.
+                    logger.error(f"Starting the bot failed with {type(e).__name__}; still trying")
+                last_failure = type(e)
+            else:
+                logger.info(f"BrainRotGuard bot connected after {attempts} attempts")
+                return
+
     async def stop(self) -> None:
         """Stop the bot."""
+        retry_task, self._start_retry_task = self._start_retry_task, None
+        if retry_task:
+            retry_task.cancel()
+            try:
+                await retry_task
+            except asyncio.CancelledError:
+                pass
         if self._update_check_task:
             self._update_check_task.cancel()
+        await self._stop_delivery()
         if self._app:
             logger.info("Stopping BrainRotGuard bot...")
             await self._app.updater.stop()

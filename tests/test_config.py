@@ -295,3 +295,62 @@ class TestTelegramApiUrl:
     def test_explicit_value_wins_over_env(self, monkeypatch):
         monkeypatch.setenv("BRG_TELEGRAM_API_URL", "https://env.example.com")
         assert TelegramConfig(api_url="https://yaml.example.com").api_url == "https://yaml.example.com"
+
+
+class TestTelegramReminderMinutes:
+    def test_defaults_to_ten(self, monkeypatch):
+        monkeypatch.delenv("BRG_REMINDER_MINUTES", raising=False)
+        assert TelegramConfig().reminder_minutes == 10
+
+    def test_from_env(self, monkeypatch):
+        monkeypatch.setenv("BRG_REMINDER_MINUTES", "25")
+        assert TelegramConfig().reminder_minutes == 25
+
+    def test_explicit_value_wins_over_env(self, monkeypatch):
+        monkeypatch.setenv("BRG_REMINDER_MINUTES", "25")
+        assert TelegramConfig(reminder_minutes=5).reminder_minutes == 5
+
+    def test_zero_turns_reminders_off(self, monkeypatch):
+        monkeypatch.setenv("BRG_REMINDER_MINUTES", "25")
+        assert TelegramConfig(reminder_minutes=0).reminder_minutes == 0
+
+    def test_negative_becomes_zero(self, monkeypatch):
+        monkeypatch.delenv("BRG_REMINDER_MINUTES", raising=False)
+        assert TelegramConfig(reminder_minutes=-3).reminder_minutes == 0
+
+    @pytest.mark.parametrize("value", ["", "   "])
+    def test_empty_string_counts_as_unset(self, monkeypatch, value):
+        monkeypatch.setenv("BRG_REMINDER_MINUTES", "25")
+        assert TelegramConfig(reminder_minutes=value).reminder_minutes == 25
+
+    def test_empty_env_var_counts_as_unset(self, monkeypatch):
+        monkeypatch.setenv("BRG_REMINDER_MINUTES", "")
+        assert TelegramConfig().reminder_minutes == 10
+
+    def test_string_number_is_accepted(self, monkeypatch):
+        monkeypatch.delenv("BRG_REMINDER_MINUTES", raising=False)
+        assert TelegramConfig(reminder_minutes=" 15 ").reminder_minutes == 15
+
+    @pytest.mark.parametrize("value", ["ten", "1.5"])
+    def test_rejects_a_value_that_is_not_a_whole_number(self, monkeypatch, value):
+        monkeypatch.delenv("BRG_REMINDER_MINUTES", raising=False)
+        with pytest.raises(ValueError):
+            TelegramConfig(reminder_minutes=value)
+
+    @pytest.mark.parametrize("value", [1.5, True])
+    def test_rejects_a_yaml_number_or_flag_that_is_not_a_whole_number(self, monkeypatch, value):
+        monkeypatch.delenv("BRG_REMINDER_MINUTES", raising=False)
+        with pytest.raises(ValueError):
+            TelegramConfig(reminder_minutes=value)
+
+    def test_unset_yaml_variable_does_not_stop_loading(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("BRG_REMINDER_MINUTES", raising=False)
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text("telegram:\n  reminder_minutes: ${BRG_REMINDER_MINUTES}\n")
+        assert Config.from_yaml(cfg).telegram.reminder_minutes == 10
+
+    def test_from_yaml(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("BRG_REMINDER_MINUTES", "25")
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text("telegram:\n  reminder_minutes: 0\n")
+        assert Config.from_yaml(cfg).telegram.reminder_minutes == 0

@@ -48,3 +48,27 @@ class TestReconnectStrings:
         assert t("nb", "Connection lost") == "Mistet forbindelsen"
         assert (t("nb", "The video will continue when the connection is back.")
                 == "Videoen fortsetter når forbindelsen er tilbake.")
+
+
+class TestRequestDeliveryStrings:
+    """Norwegian for the waiting page's new states and the reminder."""
+
+    def test_reminder_strings_keep_their_placeholders(self):
+        assert t("nb", "Still waiting for an answer: {title}", title="Sintel") == "Venter fortsatt på svar: Sintel"
+        assert t("nb", "{name} is still waiting for an answer: {title}", name="Sam", title="Sintel") == (
+            "Sam venter fortsatt på svar: Sintel"
+        )
+
+    def test_english_falls_back_to_the_key(self):
+        assert t("en", "Still waiting for an answer: {title}", title="Sintel") == "Still waiting for an answer: Sintel"
+
+    def test_waiting_page_strings(self):
+        assert t("nb", "Sending your request...") == "Sender forespørselen din..."
+        assert t("nb", "Can't reach your grown-up right now") == "Får ikke kontakt med en voksen akkurat nå"
+        assert t("nb", "Ask them in person. Your request is saved and we'll keep trying.") == (
+            "Si fra til en voksen. Forespørselen din er lagret, og vi prøver igjen."
+        )
+        assert t("nb", "No answer yet") == "Ikke noe svar ennå"
+        assert t("nb", "Your request is saved. You can watch something else and check Requests later.") == (
+            "Forespørselen din er lagret. Du kan se noe annet og sjekke Forespørsler senere."
+        )

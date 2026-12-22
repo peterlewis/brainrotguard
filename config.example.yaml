@@ -15,6 +15,7 @@ telegram:
   bot_token: ${BRG_BOT_TOKEN}
   admin_chat_id: ${BRG_ADMIN_CHAT_ID}
   # api_url: https://tg-relay.example.com  # custom Telegram Bot API server/relay (or BRG_TELEGRAM_API_URL)
+  # reminder_minutes: 10  # minutes before one reminder about an unanswered request, 0 = off (or BRG_REMINDER_MINUTES)
 
 youtube:
   search_max_results: 50

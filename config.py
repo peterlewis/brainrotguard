@@ -85,6 +85,7 @@ class TelegramConfig:
     bot_token: str = ""
     admin_chat_id: str = ""
     api_url: str = ""  # custom Bot API server root, e.g. https://tg-relay.example.com
+    reminder_minutes: int | str | None = None  # delay before one reminder about an unanswered request; 0 = off
 
     def __post_init__(self):
         if not self.api_url:
@@ -96,6 +97,21 @@ class TelegramConfig:
                 raise ValueError("telegram.api_url / BRG_TELEGRAM_API_URL must be an http(s) URL with a host")
             if parts.scheme == "http":
                 logger.warning("telegram.api_url uses plain http — the bot token is sent unencrypted")
+        self.reminder_minutes = self._resolve_reminder_minutes(self.reminder_minutes)
+
+    @staticmethod
+    def _resolve_reminder_minutes(value: int | str | None) -> int:
+        """Take the configured value, else BRG_REMINDER_MINUTES, else 10. Empty counts as unset."""
+        text = "" if value is None else str(value).strip()
+        text = text or os.environ.get("BRG_REMINDER_MINUTES", "").strip() or "10"
+        try:
+            # From the string, so that YAML's 1.5 and true are refused; int() would make both 1.
+            minutes = int(text)
+        except ValueError:
+            raise ValueError(
+                "telegram.reminder_minutes / BRG_REMINDER_MINUTES must be a whole number of minutes"
+            ) from None
+        return max(0, minutes)
 
 
 @dataclass
