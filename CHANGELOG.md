@@ -14,6 +14,10 @@
 - A video request whose Telegram notification could not be sent is no longer lost. The request is marked as not yet delivered and the bot retries every 30 seconds (every 5 minutes after 10 failed tries in a row) until it is sent, including after a restart. A notification that Telegram takes but does not confirm in time may have arrived, so it is sent again only every 5 minutes, one copy at a time.
 - Requesting a video no longer waits on Telegram: the waiting page opens at once even when Telegram is slow or unreachable.
 - BrainRotGuard no longer fails to start when Telegram is unreachable. The web app starts without the bot, approved videos play, and the bot tries again every 30 seconds until it connects. A bot token that Telegram rejects still stops it at start.
+- Channels no longer go missing from the homepage after a start or a refresh. All channel fetches began their time limit together, including those still waiting for a free thread, so with a long channel list the last ones timed out before they had started and had no videos until the next refresh. The limit now starts when a fetch does.
+- A channel whose fetch returns nothing keeps the videos and Shorts it already had. Previously one failed fetch emptied the channel until the next refresh. A channel with no videos to show is tried once more at the end of the refresh.
+- Searching works while channels refresh. Channel fetches used up the threads that searches need, so a search could wait until it timed out and show no results. They now have three threads of their own, which also keeps the web pages quicker during a refresh.
+- Adding or removing channels while a refresh is running no longer starts a second one next to it, which could leave most channels empty. One more refresh follows when the first is done. A removed channel leaves the homepage at once instead of after the refresh.
 
 **Changed**
 - If the tablet cannot reach BrainRotGuard for 25 seconds, the video pauses under a "Connection lost" cover and carries on by itself when the connection is back.
