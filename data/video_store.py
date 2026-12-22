@@ -15,6 +15,10 @@ from youtube.extractor import THUMB_ALLOWED_HOSTS
 
 logger = logging.getLogger(__name__)
 
+# A reminder that could not be sent within this many hours of falling due is never
+# sent. Without a limit, a long outage would end in a burst of stale reminders.
+REMINDER_MAX_AGE_HOURS = 24
+
 
 def _validate_thumbnail_url(url: Optional[str]) -> Optional[str]:
     """Return the URL only if it points to an allowlisted YouTube CDN host."""
@@ -143,8 +147,17 @@ class VideoStore:
         # Run multi-child profile migrations for existing databases
         self._migrate_profile_id()
 
+        # Delivery marks: when the parent was told about a request, which Telegram
+        # message holds the card, and when the reminder went. Added after the profile
+        # migration, whose table rebuild copies a fixed list of columns.
+        self._add_column_if_missing("videos", "notified_at", "TEXT")
+        self._add_column_if_missing("videos", "notify_message_id", "INTEGER")
+        self._add_column_if_missing("videos", "reminded_at", "TEXT")
+        self._mark_requests_from_before_delivery_marks()
+
     _ALLOWED_TABLES = {"channels", "videos", "watch_log", "settings", "search_log", "word_filters", "profiles"}
-    _ALLOWED_COLUMNS = {"channel_id", "handle", "category", "is_short", "profile_id", "avatar_icon", "avatar_color", "yt_view_count", "resume_seconds"}
+    _ALLOWED_COLUMNS = {"channel_id", "handle", "category", "is_short", "profile_id", "avatar_icon", "avatar_color", "yt_view_count", "resume_seconds",
+                        "notified_at", "notify_message_id", "reminded_at"}
 
     def _add_column_if_missing(self, table: str, column: str, col_type: str) -> None:
         """Add a column to a table if it doesn't already exist (migration helper)."""
@@ -155,6 +168,24 @@ class VideoStore:
         if column not in columns:
             self.conn.execute(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {col_type}')
             self.conn.commit()
+
+    def _mark_requests_from_before_delivery_marks(self) -> None:
+        """Once per database, mark every request it already holds as told and reminded.
+
+        Otherwise the first start after an upgrade would announce every old pending
+        request again. A settings row records that this has been done. The columns
+        being new cannot decide it: each one is committed as it is added, so a start
+        cut short right after that would never mark the old requests.
+        """
+        done = self.conn.execute(
+            "SELECT 1 FROM settings WHERE key = 'request_delivery_ready'"
+        ).fetchone()
+        if done:
+            return
+        # One commit for both: they have to land together or not at all.
+        self.conn.execute("UPDATE videos SET notified_at = requested_at, reminded_at = requested_at")
+        self.conn.execute("INSERT INTO settings (key, value) VALUES ('request_delivery_ready', '1')")
+        self.conn.commit()
 
     def _has_column(self, table: str, column: str) -> bool:
         """Check if a table has a specific column."""
@@ -652,6 +683,80 @@ class VideoStore:
             )
             self.conn.commit()
             return cursor.rowcount > 0
+
+    # --- Telling the parent about a request ---
+
+    def mark_notified(self, video_id: str, profile_id: str = "default",
+                      message_id: Optional[int] = None) -> None:
+        """Record that a card for this request reached Telegram.
+
+        The first card fixes the time; the newest card's message id is kept.
+        """
+        self._write_delivery_mark(
+            """
+            UPDATE videos
+            SET notified_at = COALESCE(notified_at, datetime('now')),
+                notify_message_id = COALESCE(?, notify_message_id)
+            WHERE video_id = ? AND profile_id = ?
+            """,
+            (message_id, video_id, profile_id),
+        )
+
+    def mark_reminded(self, video_id: str, profile_id: str = "default") -> None:
+        """Record that the reminder for this request was sent."""
+        self._write_delivery_mark(
+            """
+            UPDATE videos
+            SET reminded_at = datetime('now')
+            WHERE video_id = ? AND profile_id = ?
+            """,
+            (video_id, profile_id),
+        )
+
+    def _write_delivery_mark(self, sql: str, params: tuple) -> None:
+        """Run and commit one write, rolling back if the database refuses it.
+
+        A refused write otherwise leaves its transaction open on this connection, and
+        then every later write fails too, long after the database is free again.
+        """
+        with self._lock:
+            try:
+                self.conn.execute(sql, params)
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
+
+    def get_undelivered_requests(self) -> list[dict]:
+        """Get every profile's pending requests that no parent has been told about, oldest first."""
+        with self._lock:
+            cursor = self.conn.execute(
+                "SELECT * FROM videos WHERE status = 'pending' AND notified_at IS NULL "
+                "ORDER BY requested_at, id"
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_reminders_due(self, delay_minutes: int) -> list[dict]:
+        """Get every profile's pending requests whose reminder is due, oldest first.
+
+        A reminder falls due delay_minutes after the parent was told, and is dropped
+        REMINDER_MAX_AGE_HOURS after that.
+        """
+        with self._lock:
+            cursor = self.conn.execute(
+                """
+                SELECT * FROM videos
+                WHERE status = 'pending'
+                  AND notified_at IS NOT NULL
+                  AND reminded_at IS NULL
+                  AND notified_at <= datetime('now', ?)
+                  AND notified_at > datetime('now', ?)
+                ORDER BY notified_at, id
+                """,
+                (f"-{delay_minutes} minutes",
+                 f"-{delay_minutes + REMINDER_MAX_AGE_HOURS * 60} minutes"),
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
     def record_view(self, video_id: str, profile_id: str = "default") -> None:
         """Increment view count for a profile's video."""
