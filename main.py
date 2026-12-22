@@ -126,9 +126,10 @@ class BrainRotGuard:
         self.running = True
         await self.setup()
 
-        # Start Telegram bot
+        # Start Telegram bot. If Telegram cannot be reached, go on without it:
+        # the bot keeps trying in the background and connects when it can.
         if self.bot:
-            await self.bot.start()
+            await self.bot.start_and_keep_trying()
 
         # Start FastAPI via uvicorn
         uvi_level = logging.getLogger().getEffectiveLevel()
