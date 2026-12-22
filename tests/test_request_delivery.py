@@ -871,11 +871,6 @@ def test_bot_built_without_a_config_reminds_after_ten_minutes(tmp_path):
 
 # --- Taken by Telegram, but confirmed too late ----------------------------------
 
-@pytest.fixture
-def no_proxy(monkeypatch):
-    monkeypatch.setattr(approval, "getproxies", lambda: {})
-
-
 def _timed_out(cause) -> TimedOut:
     """The library's error for a timeout. Which kind it was shows only in its cause."""
     error = TimedOut()
@@ -928,23 +923,36 @@ def _error_the_library_raises(monkeypatch, cause) -> Exception:
     (httpx.WriteTimeout("upload stalled"), False),
     (httpx.ConnectError("refused"), False),
 ])
-def test_only_a_reply_that_is_late_means_the_message_may_have_arrived(monkeypatch, no_proxy, cause, may_have_arrived):
+def test_only_a_reply_that_is_late_means_the_message_may_have_arrived(monkeypatch, cause, may_have_arrived):
     error = _error_the_library_raises(monkeypatch, cause)
     assert approval._reply_timed_out(error) is may_have_arrived
 
 
-@pytest.mark.parametrize("proxies, may_have_arrived", [
-    ({"https": "http://proxy:3128"}, False),
-    ({"all": "socks5://proxy:1080"}, False),
-    ({"no": "localhost"}, True),
-])
-def test_a_late_reply_proves_nothing_behind_a_proxy(monkeypatch, proxies, may_have_arrived):
-    # A proxy that hangs before it is through to Telegram fails the same way, with nothing sent.
-    monkeypatch.setattr(approval, "getproxies", lambda: proxies)
-    assert approval._reply_timed_out(_timed_out(httpx.ReadTimeout("slow"))) is may_have_arrived
+def test_proxy_that_never_lets_the_message_through_is_taken_for_a_late_reply(monkeypatch):
+    # Nothing arrived, but the library's error is the same as for a late reply.
+    async def run():
+        connections = []
+        server = await asyncio.start_server(lambda reader, writer: connections.append(writer), "127.0.0.1", 0)
+        monkeypatch.setenv("https_proxy", "http://127.0.0.1:%d" % server.sockets[0].getsockname()[1])
+        monkeypatch.delenv("no_proxy", raising=False)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        request = HTTPXRequest(read_timeout=0.1)
+        await request.initialize()
+        try:
+            with pytest.raises(TimedOut) as caught:
+                await request.post("https://telegram.invalid/sendMessage")
+        finally:
+            await request.shutdown()
+            for writer in connections:
+                writer.close()
+            server.close()
+        assert len(connections) == 1
+        return caught.value
+
+    assert approval._reply_timed_out(asyncio.run(run())) is True
 
 
-def test_unconfirmed_reminder_counts_as_sent(harness, no_proxy):
+def test_unconfirmed_reminder_counts_as_sent(harness):
     bot, store, telegram = harness
     _told(store)
     taken = _never_confirms(telegram)
@@ -956,8 +964,12 @@ def test_unconfirmed_reminder_counts_as_sent(harness, no_proxy):
     assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is not None
 
 
-@pytest.mark.parametrize("cause", [httpx.ConnectTimeout("no connection"), httpx.PoolTimeout("no free connection")])
-def test_reminder_that_never_left_is_tried_again(harness, no_proxy, cause):
+@pytest.mark.parametrize("cause", [
+    httpx.ConnectTimeout("no connection"),
+    httpx.PoolTimeout("no free connection"),
+    httpx.WriteTimeout("upload stalled"),
+])
+def test_reminder_that_never_left_is_tried_again(harness, cause):
     bot, store, telegram = harness
     _told(store)
     telegram.fail = [_timed_out(cause)]
@@ -970,7 +982,7 @@ def test_reminder_that_never_left_is_tried_again(harness, no_proxy, cause):
 
 
 @pytest.mark.parametrize("card_deleted", [True, False])
-def test_unconfirmed_fresh_card_counts_as_the_reminder(harness, no_proxy, card_deleted):
+def test_unconfirmed_fresh_card_counts_as_the_reminder(harness, card_deleted):
     bot, store, telegram = harness
     _told(store, message_id=555 if card_deleted else None)
     if card_deleted:
@@ -985,7 +997,7 @@ def test_unconfirmed_fresh_card_counts_as_the_reminder(harness, no_proxy, card_d
 
 
 @pytest.mark.parametrize("form", ["photo", "markdown", "plain text"])
-def test_unconfirmed_card_is_not_sent_again_in_another_form(harness, no_proxy, monkeypatch, form):
+def test_unconfirmed_card_is_not_sent_again_in_another_form(harness, monkeypatch, form):
     bot, store, telegram = harness
     monkeypatch.setattr("bot.approval.aiohttp.ClientSession", _FakeThumbnailFetch)
     thumbnail = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" if form == "photo" else None
@@ -1002,7 +1014,7 @@ def test_unconfirmed_card_is_not_sent_again_in_another_form(harness, no_proxy, m
     assert store.get_video("dQw4w9WgXcQ")["notified_at"] is None
 
 
-def test_unconfirmed_card_goes_again_only_after_five_minutes(harness, no_proxy):
+def test_unconfirmed_card_goes_again_only_after_five_minutes(harness):
     bot, store, telegram = harness
     _request(store)
     taken = _never_confirms(telegram)
@@ -1028,8 +1040,12 @@ def test_unconfirmed_card_goes_again_only_after_five_minutes(harness, no_proxy):
     assert bot._unconfirmed_cards == {}
 
 
-@pytest.mark.parametrize("cause", [httpx.ConnectTimeout("no connection"), httpx.PoolTimeout("no free connection")])
-def test_card_that_never_left_is_tried_in_every_form_and_again_next_pass(harness, no_proxy, cause):
+@pytest.mark.parametrize("cause", [
+    httpx.ConnectTimeout("no connection"),
+    httpx.PoolTimeout("no free connection"),
+    httpx.WriteTimeout("upload stalled"),
+])
+def test_card_that_never_left_is_tried_in_every_form_and_again_next_pass(harness, cause):
     bot, store, telegram = harness
     _request(store)
     telegram.fail = [_timed_out(cause) for _ in range(2)]
@@ -1041,7 +1057,7 @@ def test_card_that_never_left_is_tried_in_every_form_and_again_next_pass(harness
     assert len(telegram.cards) == 1
 
 
-def test_unconfirmed_card_does_not_hold_back_other_requests(harness, no_proxy):
+def test_unconfirmed_card_does_not_hold_back_other_requests(harness):
     bot, store, telegram = harness
     store.create_profile("kid2", "Sam")
     _request(store, profile_id="default")
@@ -1059,7 +1075,7 @@ def test_unconfirmed_card_does_not_hold_back_other_requests(harness, no_proxy):
     assert store.get_video("dQw4w9WgXcQ", profile_id="default")["notified_at"] is None
 
 
-def test_card_that_fails_outright_after_an_unconfirmed_one_is_tried_again_next_pass(harness, no_proxy):
+def test_card_that_fails_outright_after_an_unconfirmed_one_is_tried_again_next_pass(harness):
     bot, store, telegram = harness
     _request(store)
     _never_confirms(telegram)
@@ -1073,7 +1089,7 @@ def test_card_that_fails_outright_after_an_unconfirmed_one_is_tried_again_next_p
     assert len(telegram.cards) == 1
 
 
-def test_failure_in_the_meantime_does_not_bring_the_next_copy_forward(harness, no_proxy):
+def test_failure_in_the_meantime_does_not_bring_the_next_copy_forward(harness):
     bot, store, telegram = harness
     video = _request(store)
     _never_confirms(telegram)
@@ -1091,7 +1107,7 @@ def test_failure_in_the_meantime_does_not_bring_the_next_copy_forward(harness, n
     assert len(telegram.cards) == 1
 
 
-def test_unconfirmed_card_does_not_hold_back_one_that_has_failed_more_often(harness, no_proxy):
+def test_unconfirmed_card_does_not_hold_back_one_that_has_failed_more_often(harness):
     bot, store, telegram = harness
     _request(store, "aaaaaaaaaaa")
     for _ in range(2):
@@ -1108,7 +1124,7 @@ def test_unconfirmed_card_does_not_hold_back_one_that_has_failed_more_often(harn
     assert store.get_video("bbbbbbbbbbb")["notified_at"] is None
 
 
-def test_unconfirmed_card_is_forgotten_once_the_request_is_answered(harness, no_proxy):
+def test_unconfirmed_card_is_forgotten_once_the_request_is_answered(harness):
     bot, store, telegram = harness
     _request(store)
     _never_confirms(telegram)
@@ -1119,7 +1135,7 @@ def test_unconfirmed_card_is_forgotten_once_the_request_is_answered(harness, no_
     assert bot._unconfirmed_cards == {}
 
 
-def test_fresh_card_that_never_left_is_not_the_reminder_whatever_went_before(harness, no_proxy):
+def test_fresh_card_that_never_left_is_not_the_reminder_whatever_went_before(harness):
     bot, store, telegram = harness
     _told(store, message_id=None)
     video = store.get_video("dQw4w9WgXcQ")
@@ -1147,7 +1163,7 @@ def test_next_pass_comes_no_later_than_an_unconfirmed_card_may_go_again(harness)
     assert bot._next_wait(10) == 300
 
 
-def test_loop_repeats_an_unconfirmed_card_on_time_whatever_wakes_it(harness, no_proxy, monkeypatch, caplog):
+def test_loop_repeats_an_unconfirmed_card_on_time_whatever_wakes_it(harness, monkeypatch, caplog):
     bot, store, telegram = harness
     caplog.set_level(logging.INFO)
     monkeypatch.setattr(delivery, "DELIVERY_INTERVAL", 0.01)

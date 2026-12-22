@@ -13,7 +13,6 @@
 **The same request arrives more than once in Telegram**
 - Telegram, or the relay in `BRG_TELEGRAM_API_URL`, takes the messages but confirms them too slowly. The log then says `Telegram did not confirm the notification`. BrainRotGuard can't tell whether the parent got the message, so it sends another copy every 5 minutes until one is confirmed or the request is answered.
 - The buttons work on any of the copies.
-- If the container has an `HTTPS_PROXY` or `ALL_PROXY` variable, a slow confirmation looks the same as a proxy that is down. The request is then retried as if it had not been sent: every 30 seconds, and every 5 minutes after 10 failed tries in a row, with up to three copies per try.
 
 **Videos won't play on the tablet**
 - If you set up DNS blocking, make sure `www.youtube.com` and `*.googlevideo.com` are allowlisted. These domains serve the actual video content.

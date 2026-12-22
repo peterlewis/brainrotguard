@@ -5,7 +5,6 @@ import re
 import time
 from io import BytesIO
 from urllib.parse import urlparse
-from urllib.request import getproxies
 
 import aiohttp
 import httpx
@@ -25,12 +24,11 @@ def _reply_timed_out(error: Exception) -> bool:
     connection or could not finish uploading, and then nothing arrived. Only the
     error underneath tells them apart.
     """
-    if not isinstance(error, TimedOut) or not isinstance(error.__cause__, httpx.ReadTimeout):
-        return False
-    # Behind a proxy it proves nothing: one that hangs before it is through to Telegram
-    # fails in the same way, with nothing sent.
-    proxies = getproxies()
-    return not (proxies.get("https") or proxies.get("all"))
+    # One case is on the wrong side: an HTTPS proxy that hangs on its CONNECT step raises the
+    # same two errors, though nothing left. Telling it apart would mean working out whether a
+    # proxy applies to Telegram's address. It is taken for a late reply instead, because no
+    # request is lost by that: cards are still retried, and at most a reminder is missed.
+    return isinstance(error, TimedOut) and isinstance(error.__cause__, httpx.ReadTimeout)
 
 
 class ApprovalMixin:
