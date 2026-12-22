@@ -36,6 +36,16 @@ When a child requests a video, the parent receives a Telegram notification with 
 - **Allow Ch (Edu)** / **Allow Ch (Fun)** — allowlist the entire channel with a category + approve the video
 - **Block Channel** — blocklist the channel + deny the video
 
+The notification shows the video's thumbnail, title, channel, duration and published date, and the start of its description. The description is collapsed: tap it to read the rest of what is shown. Titles, channel names and descriptions appear exactly as written on YouTube, and links in them are not tappable.
+
+A warning comes first when one applies:
+
+- **🔞 Age-restricted on YouTube** — YouTube limits the video to viewers of 18 and over. YouTube also limits where such videos can be embedded, so one may not play in BrainRotGuard even after you approve it.
+- **🔴 Live now** — the video is a live stream, so nobody can know in advance what it will show.
+- **🕒 Not started yet** — the live stream or premiere has been announced but has not begun.
+
+The last two describe the moment of the request, so they can be out of date by the time you answer. Videos from allowed channels are approved without a notification, and so without a warning.
+
 After approval, two buttons remain:
 - **Revoke** — revoke approval (video becomes denied)
 - **→ Edu** / **→ Fun** — toggle the video's category without revoking

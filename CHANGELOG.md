@@ -4,8 +4,10 @@
 **Added**
 - One reminder for an unanswered request: if a request is still pending 10 minutes after the parent was notified, the bot replies to the notification with "Still waiting for an answer". Set the delay with `telegram.reminder_minutes` / `BRG_REMINDER_MINUTES`; `0` turns reminders off. A reminder that Telegram takes but does not confirm in time counts as sent and is not repeated.
 - The waiting page says what is happening: sending the request, can't reach a grown-up, waiting for approval, or no answer yet. After 5 minutes without an answer the spinner stops and the page offers a way back.
+- The Telegram notification for a requested video shows when it was published and the start of its description, collapsed until tapped. It warns when the video is age-restricted, live now or not started yet, and a live stream's duration reads "Live" instead of "?". Videos from allowed channels are still approved without a notification, age-restricted ones included.
 
 **Fixed**
+- A video title, channel name or profile name can no longer add links or formatting to the notification for a request, or to the message it becomes after a decision. They appear exactly as written, and web addresses, @names, #tags and /commands in titles, channel names and descriptions are not tappable.
 - Failed watch-time reports no longer turn into free time. Previously a report that failed (network error, timeout, 5xx, 429) was dropped and the video kept playing uncounted. Watch time is now measured by the server between player check-ins: the player reports only whether it is playing, paused or ended, and no number from the browser is added to the watch log.
 - Opening a second video in another tab no longer switches off counting for the first. Each open player is counted on its own.
 - Videos with no time limit (an unlimited category, or no limits set) are now counted, and they now stop when the schedule closes or the parent revokes them.
@@ -27,6 +29,7 @@
 
 **Notes**
 - Three columns are added to the `videos` table on first start (`notified_at`, `notify_message_id`, `reminded_at`), and one row to `settings`. Requests that were already pending are marked as delivered and reminded, so nothing is sent for them after the upgrade.
+- Four more columns are added to `videos` on first start (`description`, `published_on`, `age_limit`, `live_status`). They are filled only while a request waits for an answer, and cleared once it is decided. Requests already waiting at the upgrade have no such details, so their notification looks as before.
 - `docker-compose.yml` and `docker-compose.example.yml` now pass `BRG_REMINDER_MINUTES` to the container. If you keep your own copy of a compose file, add that line to use the variable.
 - If you go back to an older version and later upgrade again, requests made on the older version that are still pending are announced once more after the upgrade.
 
