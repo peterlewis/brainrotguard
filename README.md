@@ -21,7 +21,7 @@
 
 BrainRotGuard puts you in control of what your kids watch on YouTube — without standing over their shoulder.
 
-Your child gets a simple web page on their tablet where they can search YouTube and request videos. Every request sends you a Telegram message with the video thumbnail, title, channel, and duration. You tap **Approve** or **Deny** right in the chat. If approved, the video starts playing on their tablet automatically.
+Your child gets a simple web page on their tablet where they can search YouTube and request videos. Every request sends you a Telegram message with the video thumbnail, title, channel, duration, published date, and the start of its description. You tap **Approve** or **Deny** right in the chat. If approved, the video starts playing on their tablet automatically.
 
 No YouTube account needed. No ads. No algorithmic rabbit holes. No "up next" autoplay.
 

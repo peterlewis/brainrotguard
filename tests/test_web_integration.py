@@ -618,6 +618,35 @@ class TestRequestFlow:
         assert video["notified_at"] is None
         assert profile_id == "default"
 
+    def test_request_hands_the_details_to_the_callback(self, auth_client):
+        auth_client.app.state.extractor.extract_metadata.return_value.update(
+            description="About it", published_on="2014-06-05", age_limit=18, live_status="is_live")
+        notify_cb = auth_client.app.state.notify_callback
+        search_resp = auth_client.get("/search?q=test")
+        csrf = re.search(r'name="csrf_token"\s+value="([^"]+)"', search_resp.text).group(1)
+
+        auth_client.post(
+            "/request",
+            data={"video_id": "dQw4w9WgXcQ", "csrf_token": csrf},
+            follow_redirects=False,
+        )
+
+        notify_cb.assert_awaited_once()
+        video = notify_cb.await_args.args[0]
+        assert (video["description"], video["published_on"], video["age_limit"], video["live_status"]) == (
+            "About it", "2014-06-05", 18, "is_live")
+
+    def test_description_of_an_approved_video_does_not_reach_the_homepage(self, auth_client, store):
+        cs = ChildStore(store, "default")
+        cs.add_video("dQw4w9WgXcQ", "Test Video", "Test Channel", duration=180,
+                     description="SECRET-DESCRIPTION")
+        cs.update_status("dQw4w9WgXcQ", "approved")
+
+        for query in ("", "?active=true", "?requests=true"):
+            resp = auth_client.get(f"/api/catalog{query}")
+            assert "Test Video" in resp.text
+            assert "SECRET-DESCRIPTION" not in resp.text
+
     def test_request_invalid_video_id(self, auth_client):
         # Get a valid CSRF token so we're testing video ID validation, not CSRF rejection
         search_resp = auth_client.get("/search?q=test")

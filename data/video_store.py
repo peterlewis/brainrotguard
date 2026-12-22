@@ -182,11 +182,17 @@ class VideoStore:
         self._add_column_if_missing("videos", "notified_at", "TEXT")
         self._add_column_if_missing("videos", "notify_message_id", "INTEGER")
         self._add_column_if_missing("videos", "reminded_at", "TEXT")
+        # What the request card says about the video. Empty when unknown, and once decided.
+        self._add_column_if_missing("videos", "description", "TEXT")
+        self._add_column_if_missing("videos", "published_on", "TEXT")
+        self._add_column_if_missing("videos", "age_limit", "INTEGER")
+        self._add_column_if_missing("videos", "live_status", "TEXT")
         self._mark_requests_from_before_delivery_marks()
 
     _ALLOWED_TABLES = {"channels", "videos", "watch_log", "settings", "search_log", "word_filters", "profiles"}
     _ALLOWED_COLUMNS = {"channel_id", "handle", "category", "is_short", "profile_id", "avatar_icon", "avatar_color", "yt_view_count", "resume_seconds",
-                        "notified_at", "notify_message_id", "reminded_at"}
+                        "notified_at", "notify_message_id", "reminded_at",
+                        "description", "published_on", "age_limit", "live_status"}
 
     def _add_column_if_missing(self, table: str, column: str, col_type: str) -> None:
         """Add a column to a table if it doesn't already exist (migration helper)."""
@@ -460,20 +466,28 @@ class VideoStore:
         is_short: bool = False,
         profile_id: str = "default",
         yt_view_count: Optional[int] = None,
+        description: Optional[str] = None,
+        published_on: Optional[str] = None,
+        age_limit: Optional[int] = None,
+        live_status: Optional[str] = None,
     ) -> dict:
         """
         Add a new video request. If already exists for this profile, return existing.
         Returns the video row as a dict.
+
+        The last four are for the parent's card, and are kept only until the request is decided.
         """
         thumbnail_url = _validate_thumbnail_url(thumbnail_url)
         with self._lock:
             self.conn.execute(
                 """
                 INSERT OR IGNORE INTO videos
-                (video_id, title, channel_name, thumbnail_url, duration, channel_id, is_short, profile_id, yt_view_count)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (video_id, title, channel_name, thumbnail_url, duration, channel_id, is_short, profile_id, yt_view_count,
+                 description, published_on, age_limit, live_status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (video_id, title, channel_name, thumbnail_url, duration, channel_id, int(is_short), profile_id, yt_view_count or 0)
+                (video_id, title, channel_name, thumbnail_url, duration, channel_id, int(is_short), profile_id, yt_view_count or 0,
+                 description, published_on, age_limit, live_status)
             )
             self.conn.commit()
             return self._get_video_unlocked(video_id, profile_id)
@@ -701,11 +715,14 @@ class VideoStore:
 
     def update_status(self, video_id: str, status: str, profile_id: str = "default") -> bool:
         """Update video status for a profile. Returns True if updated."""
+        # The details are only for the parent's card. They are cleared because the homepage
+        # sends whole rows of approved videos to the child's browser.
         with self._lock:
             cursor = self.conn.execute(
                 """
                 UPDATE videos
-                SET status = ?, decided_at = datetime('now')
+                SET status = ?, decided_at = datetime('now'),
+                    description = NULL, published_on = NULL, age_limit = NULL, live_status = NULL
                 WHERE video_id = ? AND profile_id = ?
                 """,
                 (status, video_id, profile_id)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from i18n.locales.en import TRANSLATIONS as EN_TRANSLATIONS
+from i18n.locales.nb import MONTHS as NB_MONTHS
 from i18n.locales.nb import MONTHS_SHORT as NB_MONTHS_SHORT
 from i18n.locales.nb import TRANSLATIONS as NB_TRANSLATIONS
 
@@ -152,6 +153,17 @@ def format_month_day(date_str: str, locale: str | None) -> str:
     return dt.strftime("%b %d")
 
 
+def format_full_date(date_str: str | None, locale: str | None) -> str | None:
+    """Format YYYY-MM-DD as a full date, or None if it is missing or not a date."""
+    try:
+        dt = datetime.strptime(date_str, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None
+    if normalize_locale(locale) == "nb":
+        return f"{dt.day}. {NB_MONTHS[dt.month - 1]} {dt.year}"
+    return f"{dt.day} {dt.strftime('%B')} {dt.year}"
+
+
 def html_lang(locale: str | None) -> str:
     """Return HTML lang attribute value."""
     return normalize_locale(locale)
@@ -165,6 +177,7 @@ __all__ = [
     "SUPPORTED_TIME_FORMATS",
     "category_label",
     "day_label",
+    "format_full_date",
     "format_month_day",
     "format_time",
     "format_time_compact",

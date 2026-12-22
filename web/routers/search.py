@@ -185,6 +185,10 @@ async def request_video(
             channel_id=channel_id,
             is_short=is_short,
             yt_view_count=view_count,
+            description=metadata.get('description'),
+            published_on=metadata.get('published_on'),
+            age_limit=metadata.get('age_limit'),
+            live_status=metadata.get('live_status'),
         )
 
         notify_cb = state.notify_callback

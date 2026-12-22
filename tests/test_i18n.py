@@ -1,6 +1,6 @@
 """Tests for locale and time formatting helpers."""
 
-from i18n import app_name, format_time, format_time_compact, normalize_time_format, t
+from i18n import app_name, format_full_date, format_time, format_time_compact, normalize_time_format, t
 
 
 class TestAppName:
@@ -43,6 +43,18 @@ class TestFormatTimeCompact:
         assert format_time_compact("20:00", "en", time_format="24h") == "20"
 
 
+class TestFormatFullDate:
+    def test_english(self):
+        assert format_full_date("2014-06-05", "en") == "5 June 2014"
+
+    def test_norwegian(self):
+        assert format_full_date("2014-06-05", "nb") == "5. juni 2014"
+
+    def test_missing_or_invalid_date_gives_none(self):
+        assert format_full_date(None, "en") is None
+        assert format_full_date("junk", "en") is None
+
+
 class TestReconnectStrings:
     def test_norwegian(self):
         assert t("nb", "Connection lost") == "Mistet forbindelsen"
@@ -72,3 +84,12 @@ class TestRequestDeliveryStrings:
         assert t("nb", "Your request is saved. You can watch something else and check Requests later.") == (
             "Forespørselen din er lagret. Du kan se noe annet og sjekke Forespørsler senere."
         )
+
+
+class TestApprovalCardStrings:
+    def test_norwegian(self):
+        assert t("nb", "Age-restricted on YouTube") == "Aldersbegrenset på YouTube"
+        assert t("nb", "Live now") == "Sendes direkte nå"
+        assert t("nb", "Not started yet") == "Ikke startet ennå"
+        assert t("nb", "Published:") == "Publisert:"
+        assert t("nb", "Live") == "Direkte"

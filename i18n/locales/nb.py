@@ -15,6 +15,21 @@ MONTHS_SHORT = (
     "des",
 )
 
+MONTHS = (
+    "januar",
+    "februar",
+    "mars",
+    "april",
+    "mai",
+    "juni",
+    "juli",
+    "august",
+    "september",
+    "oktober",
+    "november",
+    "desember",
+)
+
 TRANSLATIONS: dict[str, str] = {
     "App Name": "HjerneVakt",
     "Too many requests": "For mange forespørsler",
@@ -194,6 +209,11 @@ TRANSLATIONS: dict[str, str] = {
     "Title:": "Tittel:",
     "Channel:": "Kanal:",
     "Duration:": "Varighet:",
+    "Published:": "Publisert:",
+    "Live": "Direkte",
+    "Age-restricted on YouTube": "Aldersbegrenset på YouTube",
+    "Live now": "Sendes direkte nå",
+    "Not started yet": "Ikke startet ennå",
     "Already approved for {name}": "Allerede godkjent for {name}",
     "[SHORT]": "[SHORT]",
     " from {name}": " fra {name}",
