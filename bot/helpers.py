@@ -1,13 +1,21 @@
 """Shared bot helpers: markdown formatting, callback utilities, pagination."""
 
 import asyncio
+import re
 from typing import Optional
 from urllib.parse import quote
 
 import telegramify_markdown
 from telegram import InlineKeyboardButton
+from telegram.helpers import escape_markdown
 
 MD2 = "MarkdownV2"
+
+# What makes Telegram turn plain text into a link by itself: a dot or slash inside an
+# address, or the sign before a name, tag or command. Not a sign followed by a space,
+# nor the # of a keycap emoji.
+_AUTO_LINK_RE = re.compile(r"([.@#/])(?=[^\s\uFE0F\u20E3])")
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)+/\S*")
 
 _GITHUB_REPO = "GHJJ123/brainrotguard"
 _UPDATE_CHECK_INTERVAL = 43200  # 12 hours
@@ -66,3 +74,45 @@ def _channel_md_link(name: str, channel_id: Optional[str] = None) -> str:
     if channel_id:
         return f"[{name}](https://www.youtube.com/channel/{channel_id})"
     return f"[{name}](https://www.youtube.com/results?search_query={quote(name)})"
+
+
+def _unlinked(text: str) -> str:
+    """The same visible text, with nothing in it that Telegram makes tappable by itself.
+
+    A zero-width space goes in where an address, @name, #tag or /command would be recognized.
+    """
+    return _AUTO_LINK_RE.sub("\\1\u200b", text)
+
+
+def _literal(text: str) -> str:
+    """Text for a MarkdownV2 message that shows exactly as written: no links, no formatting."""
+    return escape_markdown(_unlinked(text), version=2)
+
+
+def _channel_link(name: str, channel_id: Optional[str] = None) -> str:
+    """MarkdownV2 link to a YouTube channel page, falling back to search, with the name shown literally."""
+    if channel_id:
+        url = f"https://www.youtube.com/channel/{channel_id}"
+    else:
+        url = f"https://www.youtube.com/results?search_query={quote(name)}"
+    return f"[{_literal(name)}]({escape_markdown(url, version=2, entity_type='text_link')})"
+
+
+def _description_excerpt(description: Optional[str], limit: int = 300) -> str:
+    """The start of a video's description on one line, without links; "" if no words are left.
+
+    limit counts UTF-16 units, as Telegram does.
+    """
+    text = " ".join(_URL_RE.sub(" ", description or "").split())
+    encoded = text.encode("utf-16-le")
+    if len(encoded) > limit * 2:
+        # One unit is for the ellipsis. "ignore" drops an emoji cut in half.
+        start = encoded[:(limit - 1) * 2].decode("utf-16-le", "ignore")
+        if text[len(start)] != " ":
+            # Drop the word that was cut, unless that would drop most of the text:
+            # some languages hardly use spaces.
+            last_space = start.rfind(" ")
+            if last_space > len(start) // 2:
+                start = start[:last_space]
+        text = start.rstrip() + "…"
+    return text if any(ch.isalnum() for ch in text) else ""

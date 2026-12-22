@@ -15,6 +15,21 @@ MONTHS_SHORT = (
     "des",
 )
 
+MONTHS = (
+    "januar",
+    "februar",
+    "mars",
+    "april",
+    "mai",
+    "juni",
+    "juli",
+    "august",
+    "september",
+    "oktober",
+    "november",
+    "desember",
+)
+
 TRANSLATIONS: dict[str, str] = {
     "App Name": "HjerneVakt",
     "Too many requests": "For mange forespørsler",
