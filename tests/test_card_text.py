@@ -53,6 +53,8 @@ class TestDescriptionExcerpt:
     @pytest.mark.parametrize("description, expected", [
         ("Subscribe: https://a.b/c\n\nMore at www.x.com and bit.ly/abc now", "Subscribe: More at and now"),
         ("https://a.b/c\nwww.x.com", ""),
+        ("See HTTPS://Example.com/Path and Bit.ly/abc now", "See and now"),
+        ("I rate this 9.5/10, from $4.99/month", "I rate this 9.5/10, from $4.99/month"),  # not links
         ("👉 👉", ""),
         ("", ""),
         (None, ""),
@@ -71,6 +73,13 @@ class TestDescriptionExcerpt:
     def test_long_description_is_measured_the_way_telegram_does(self):
         excerpt = _description_excerpt("a" + "😀" * 200)
         assert _units(excerpt) <= 300
+
+    @pytest.mark.parametrize("description", ["Intro " + "/" * 400, "#tag " * 100, "Intro " + "a." * 400])
+    def test_spaces_added_to_stop_links_count_towards_the_limit(self, description):
+        # Telegram counts the zero-width spaces that _unlinked puts in.
+        excerpt = _description_excerpt(description)
+        assert excerpt.endswith("…")
+        assert _units(_unlinked(excerpt)) <= 300
 
     def test_description_of_exactly_the_limit_is_not_cut(self):
         assert _description_excerpt("a" * 300) == "a" * 300
@@ -264,6 +273,15 @@ class TestRequestCard:
         store.update_profile("default", display_name="Sam_[x](y)*")
         assert _send(harness).split("\n")[0] == r"*New Video Request from Sam\_\[x\]\(y\)\**"
 
+    def test_profile_names_make_no_links_or_formatting(self, harness):
+        _, store, telegram = harness
+        _approve_for_another_child(store)
+        store.update_profile("default", display_name="sam.me")
+        store.update_profile("other", display_name="@Kim_2")
+        lines = _send(harness).split("\n")
+        assert lines[0] == f"*New Video Request from sam\\.{Z}me*"
+        assert lines[-1] == f"_Already approved for @{Z}Kim\\_2_"
+
     def test_card_sent_again_is_the_same(self, harness):
         bot, store, telegram = harness
         first = _send(harness, duration=142, description="The start of it.", published_on="2014-06-05",
@@ -282,11 +300,12 @@ class TestRequestCard:
         assert "🔞 Age\\-restricted on YouTube" in telegram.sent[0]["caption"]
 
     @pytest.mark.parametrize("live_status", ["is_live", "is_upcoming"])
-    def test_crowded_card_fits_a_photo_caption(self, harness, live_status):
+    @pytest.mark.parametrize("description", ["Some words " * 72 + "the end.", "Intro " + "/" * 794])
+    def test_crowded_card_fits_a_photo_caption(self, harness, live_status, description):
         _, store, _ = harness
         _approve_for_another_child(store)
         text = _send(harness, "😀" * 100, "Channel name " * 7 + "Games", is_short=True, duration=36000,
-                     description="Some words " * 72 + "the end.", published_on="2014-09-25", age_limit=18,
+                     description=description, published_on="2014-09-25", age_limit=18,
                      live_status=live_status)
         shown = _shown(text)
         assert "[SHORT]" in shown and "Already approved for Alex" in shown and "…" in shown

@@ -36,7 +36,7 @@ When a child requests a video, the parent receives a Telegram notification with 
 - **Allow Ch (Edu)** / **Allow Ch (Fun)** — allowlist the entire channel with a category + approve the video
 - **Block Channel** — blocklist the channel + deny the video
 
-The notification shows the video's thumbnail, title, channel, duration and published date, and the start of its description. The description is collapsed: tap it to read the rest of what is shown. Titles, channel names and descriptions appear exactly as written on YouTube, and links in them are not tappable.
+The notification shows the video's thumbnail, title, channel, duration and published date, and the start of its description. Titles and channel names appear exactly as written on YouTube. The description is shortened to about 300 characters, its links are left out, and it is collapsed until you tap it. Web addresses, @names, #tags and /commands in any of these are not tappable.
 
 A warning comes first when one applies:
 

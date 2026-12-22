@@ -44,12 +44,13 @@ _EMPTY_LINE: _CardLine = ("", "")
 
 
 def _escaped(text: str) -> str:
-    """The app's own words, or a name the parent chose, for a MarkdownV2 message."""
+    """The app's own words, for a MarkdownV2 message."""
     return escape_markdown(text, version=2)
 
 
 def _heading_line(text: str) -> _CardLine:
-    return f"*{_escaped(text)}*", text
+    # Literal, because it can hold a profile name, and a parent can put any character in one.
+    return f"*{_literal(text)}*", _unlinked(text)
 
 
 def _field_line(label: str, value: str) -> _CardLine:
@@ -189,7 +190,7 @@ class ApprovalMixin:
         )
         lines = self._request_card_lines(request_label, video, yt_link)
         if cross_child_note:
-            lines.append((f"_{_escaped(cross_child_note)}_", cross_child_note))
+            lines.append((f"_{_literal(cross_child_note)}_", _unlinked(cross_child_note)))
         caption = "\n".join(markdown for markdown, _ in lines)
         plain_text = "\n".join(plain for _, plain in lines)
 

@@ -15,7 +15,9 @@ MD2 = "MarkdownV2"
 # address, or the sign before a name, tag or command. Not a sign followed by a space,
 # nor the # of a keycap emoji.
 _AUTO_LINK_RE = re.compile(r"([.@#/])(?=[^\s\uFE0F\u20E3])")
-_URL_RE = re.compile(r"(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)+/\S*")
+# An address in a description. Without https:// or www. it needs a slash, and a letter after
+# its last dot: "9.5/10" and "$4.99/month" are not addresses.
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)*\.[^\W\d_][\w-]+/\S*", re.IGNORECASE)
 
 _GITHUB_REPO = "GHJJ123/brainrotguard"
 _UPDATE_CHECK_INTERVAL = 43200  # 12 hours
@@ -101,18 +103,19 @@ def _channel_link(name: str, channel_id: Optional[str] = None) -> str:
 def _description_excerpt(description: Optional[str], limit: int = 300) -> str:
     """The start of a video's description on one line, without links; "" if no words are left.
 
-    limit counts UTF-16 units, as Telegram does.
+    limit counts UTF-16 units, as Telegram does, with the zero-width spaces _unlinked will add.
     """
-    text = " ".join(_URL_RE.sub(" ", description or "").split())
-    encoded = text.encode("utf-16-le")
+    text = " ".join(_URL_RE.sub(" ", description or "").replace("\u200b", "").split())
+    encoded = _unlinked(text).encode("utf-16-le")
     if len(encoded) > limit * 2:
         # One unit is for the ellipsis. "ignore" drops an emoji cut in half.
-        start = encoded[:(limit - 1) * 2].decode("utf-16-le", "ignore")
+        start = encoded[:(limit - 1) * 2].decode("utf-16-le", "ignore").replace("\u200b", "")
         if text[len(start)] != " ":
             # Drop the word that was cut, unless that would drop most of the text:
             # some languages hardly use spaces.
             last_space = start.rfind(" ")
             if last_space > len(start) // 2:
                 start = start[:last_space]
-        text = start.rstrip() + "…"
+        # A sign right before the ellipsis would get a zero-width space too.
+        text = start.rstrip(" .@#/") + "…"
     return text if any(ch.isalnum() for ch in text) else ""

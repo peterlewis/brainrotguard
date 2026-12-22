@@ -4,7 +4,7 @@
 **Added**
 - One reminder for an unanswered request: if a request is still pending 10 minutes after the parent was notified, the bot replies to the notification with "Still waiting for an answer". Set the delay with `telegram.reminder_minutes` / `BRG_REMINDER_MINUTES`; `0` turns reminders off. A reminder that Telegram takes but does not confirm in time counts as sent and is not repeated.
 - The waiting page says what is happening: sending the request, can't reach a grown-up, waiting for approval, or no answer yet. After 5 minutes without an answer the spinner stops and the page offers a way back.
-- The Telegram notification for a requested video shows when it was published and the start of its description, collapsed until tapped. It warns when the video is age-restricted, live now or not started yet, and a live stream's duration reads "Live" instead of "?". Videos from allowed channels are still approved without a notification, age-restricted ones included.
+- The Telegram notification for a requested video shows when it was published and the start of its description, without its links and collapsed until tapped. It warns when the video is age-restricted, live now or not started yet, and a live stream's duration reads "Live" instead of "?". Videos from allowed channels are still approved without a notification, age-restricted ones included.
 
 **Fixed**
 - A video title, channel name or profile name can no longer add links or formatting to the notification for a request, or to the message it becomes after a decision. They appear exactly as written, and web addresses, @names, #tags and /commands in titles, channel names and descriptions are not tappable.
