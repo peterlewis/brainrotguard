@@ -2,16 +2,35 @@
 
 import logging
 import re
+import time
 from io import BytesIO
 from urllib.parse import urlparse
+from urllib.request import getproxies
 
 import aiohttp
+import httpx
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import TimedOut
 
 from bot.helpers import _md, _channel_md_link, _answer_bg, _edit_msg, MD2
 from youtube.extractor import format_duration, THUMB_ALLOWED_HOSTS
 
 logger = logging.getLogger(__name__)
+
+
+def _reply_timed_out(error: Exception) -> bool:
+    """Whether a message went out but was not confirmed in time, so that it may have arrived.
+
+    The library raises the same TimedOut when it could not connect, had no free
+    connection or could not finish uploading, and then nothing arrived. Only the
+    error underneath tells them apart.
+    """
+    if not isinstance(error, TimedOut) or not isinstance(error.__cause__, httpx.ReadTimeout):
+        return False
+    # Behind a proxy it proves nothing: one that hangs before it is through to Telegram
+    # fails in the same way, with nothing sent.
+    proxies = getproxies()
+    return not (proxies.get("https") or proxies.get("all"))
 
 
 class ApprovalMixin:
@@ -20,20 +39,27 @@ class ApprovalMixin:
     async def notify_new_request(self, video: dict, profile_id: str = "default") -> bool:
         """Send parent a notification about a video request, and record that it was sent.
 
-        Returns True once Telegram has taken the message.
+        Returns True once Telegram has confirmed the message. If it went out but was not
+        confirmed in time, that is noted in _unconfirmed_cards: it may have arrived.
         """
         if not self._app:
             logger.warning("Bot not started, cannot send notification")
             return False
 
         video_id = video['video_id']
+        key = (profile_id, video_id)
         try:
             message = await self._send_request_card(video, profile_id)
         except Exception as e:
-            logger.error(f"Failed to notify about video {video_id}: {e}")
+            if _reply_timed_out(e):
+                logger.warning(f"Telegram did not confirm the notification about video {video_id} in time; "
+                               "it may have arrived")
+                self._unconfirmed_cards[key] = time.monotonic()
+            else:
+                logger.error(f"Failed to notify about video {video_id}: {e}")
             return False
 
-        key = (profile_id, video_id)
+        self._unconfirmed_cards.pop(key, None)
         message_id = getattr(message, "message_id", None)
         try:
             self.video_store.mark_notified(video_id, profile_id, message_id)
@@ -49,7 +75,8 @@ class ApprovalMixin:
     async def _send_request_card(self, video: dict, profile_id: str = "default"):
         """Send the card with its Approve/Deny buttons and return the sent message.
 
-        Raises if it cannot be sent in any form.
+        Raises if it cannot be sent in any form, or if a form went out but was not
+        confirmed in time: another form would then be a second copy.
         """
         video_id = video['video_id']
         title = video['title']
@@ -151,6 +178,8 @@ class ApprovalMixin:
                                     parse_mode=MD2,
                                 )
                 except Exception as e:
+                    if _reply_timed_out(e):
+                        raise
                     logger.warning(f"Failed to send thumbnail: {e}")
 
             # Fallback: send text message without photo
@@ -161,6 +190,8 @@ class ApprovalMixin:
                 parse_mode=MD2,
             )
         except Exception as e:
+            if _reply_timed_out(e):
+                raise
             logger.warning(f"Markdown notification failed for video {video_id}: {e}")
             return await self._app.bot.send_message(
                 chat_id=self.admin_chat_target,

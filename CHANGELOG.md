@@ -2,11 +2,11 @@
 ## Unreleased
 
 **Added**
-- One reminder for an unanswered request: if a request is still pending 10 minutes after the parent was notified, the bot replies to the notification with "Still waiting for an answer". Set the delay with `telegram.reminder_minutes` / `BRG_REMINDER_MINUTES`; `0` turns reminders off.
+- One reminder for an unanswered request: if a request is still pending 10 minutes after the parent was notified, the bot replies to the notification with "Still waiting for an answer". Set the delay with `telegram.reminder_minutes` / `BRG_REMINDER_MINUTES`; `0` turns reminders off. A reminder that Telegram takes but does not confirm in time counts as sent and is not repeated.
 - The waiting page says what is happening: sending the request, can't reach a grown-up, waiting for approval, or no answer yet. After 5 minutes without an answer the spinner stops and the page offers a way back.
 
 **Fixed**
-- A video request whose Telegram notification could not be sent is no longer lost. The request is marked as not yet delivered and the bot retries every 30 seconds (every 5 minutes after 10 failed tries in a row) until it is sent, including after a restart.
+- A video request whose Telegram notification could not be sent is no longer lost. The request is marked as not yet delivered and the bot retries every 30 seconds (every 5 minutes after 10 failed tries in a row) until it is sent, including after a restart. A notification that Telegram takes but does not confirm in time may have arrived, so it is sent again only every 5 minutes, one copy at a time.
 - Requesting a video no longer waits on Telegram: the waiting page opens at once even when Telegram is slow or unreachable.
 - BrainRotGuard no longer fails to start when Telegram is unreachable. The web app starts without the bot, approved videos play, and the bot tries again every 30 seconds until it connects. A bot token that Telegram rejects still stops it at start.
 

@@ -3,10 +3,14 @@
 import asyncio
 import logging
 import sqlite3
+import time
 
+import httpx
 import pytest
-from telegram.error import BadRequest, NetworkError
+from telegram.error import BadRequest, NetworkError, TelegramError, TimedOut
+from telegram.request import HTTPXRequest
 
+import bot.approval as approval
 import bot.delivery as delivery
 from bot.telegram_bot import BrainRotGuardBot
 from config import AppConfig, Config, TelegramConfig
@@ -833,3 +837,313 @@ def test_bot_built_without_a_config_reminds_after_ten_minutes(tmp_path):
         assert bot._reminder_minutes() == 10
     finally:
         store.close()
+
+
+# --- Taken by Telegram, but confirmed too late ----------------------------------
+
+@pytest.fixture
+def no_proxy(monkeypatch):
+    monkeypatch.setattr(approval, "getproxies", lambda: {})
+
+
+def _timed_out(cause) -> TimedOut:
+    """The library's error for a timeout. Which kind it was shows only in its cause."""
+    error = TimedOut()
+    error.__cause__ = cause
+    return error
+
+
+def _never_confirms(telegram) -> list[dict]:
+    """Make Telegram take every message but confirm none in time. Returns the messages it took."""
+    taken: list[dict] = []
+
+    def take(message):
+        taken.append(message)
+        raise _timed_out(httpx.ReadTimeout("slow"))
+
+    telegram.fail_if = take
+    return taken
+
+
+def _minutes_pass(bot, minutes):
+    """Move the unconfirmed cards' last tries into the past."""
+    for key in bot._unconfirmed_cards:
+        bot._unconfirmed_cards[key] -= minutes * 60
+
+
+def _error_the_library_raises(monkeypatch, cause) -> Exception:
+    """What the installed library makes of this error from its HTTP client."""
+    async def fail(self, *args, **kwargs):
+        raise cause
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", fail)
+
+    async def run():
+        request = HTTPXRequest()
+        await request.initialize()
+        try:
+            with pytest.raises(TelegramError) as caught:
+                await request.post("http://127.0.0.1/sendMessage")
+            return caught.value
+        finally:
+            await request.shutdown()
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("cause, may_have_arrived", [
+    (httpx.ReadTimeout("no reply"), True),
+    (httpx.ConnectTimeout("no connection"), False),
+    (httpx.PoolTimeout("no free connection"), False),
+    (httpx.WriteTimeout("upload stalled"), False),
+    (httpx.ConnectError("refused"), False),
+])
+def test_only_a_reply_that_is_late_means_the_message_may_have_arrived(monkeypatch, no_proxy, cause, may_have_arrived):
+    error = _error_the_library_raises(monkeypatch, cause)
+    assert approval._reply_timed_out(error) is may_have_arrived
+
+
+@pytest.mark.parametrize("proxies, may_have_arrived", [
+    ({"https": "http://proxy:3128"}, False),
+    ({"all": "socks5://proxy:1080"}, False),
+    ({"no": "localhost"}, True),
+])
+def test_a_late_reply_proves_nothing_behind_a_proxy(monkeypatch, proxies, may_have_arrived):
+    # A proxy that hangs before it is through to Telegram fails the same way, with nothing sent.
+    monkeypatch.setattr(approval, "getproxies", lambda: proxies)
+    assert approval._reply_timed_out(_timed_out(httpx.ReadTimeout("slow"))) is may_have_arrived
+
+
+def test_unconfirmed_reminder_counts_as_sent(harness, no_proxy):
+    bot, store, telegram = harness
+    _told(store)
+    taken = _never_confirms(telegram)
+
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert asyncio.run(bot._delivery_pass()) is True
+
+    assert len(taken) == 1
+    assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is not None
+
+
+@pytest.mark.parametrize("cause", [httpx.ConnectTimeout("no connection"), httpx.PoolTimeout("no free connection")])
+def test_reminder_that_never_left_is_tried_again(harness, no_proxy, cause):
+    bot, store, telegram = harness
+    _told(store)
+    telegram.fail = [_timed_out(cause)]
+
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is None
+
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert len(telegram.reminders) == 1
+
+
+@pytest.mark.parametrize("card_deleted", [True, False])
+def test_unconfirmed_fresh_card_counts_as_the_reminder(harness, no_proxy, card_deleted):
+    bot, store, telegram = harness
+    _told(store, message_id=555 if card_deleted else None)
+    if card_deleted:
+        telegram.fail = [BadRequest("Message to be replied not found")]
+    taken = _never_confirms(telegram)
+
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert asyncio.run(bot._delivery_pass()) is True
+
+    assert len(taken) == 1  # and not again in another form
+    assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is not None
+
+
+@pytest.mark.parametrize("form", ["photo", "markdown", "plain text"])
+def test_unconfirmed_card_is_not_sent_again_in_another_form(harness, no_proxy, monkeypatch, form):
+    bot, store, telegram = harness
+    monkeypatch.setattr("bot.approval.aiohttp.ClientSession", _FakeThumbnailFetch)
+    thumbnail = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" if form == "photo" else None
+    video = store.add_video("dQw4w9WgXcQ", "Test Video", "Test Channel", thumbnail_url=thumbnail)
+    if form == "plain text":
+        telegram.fail = [BadRequest("can't parse entities")]  # the Markdown form is refused first
+    taken = _never_confirms(telegram)
+
+    assert asyncio.run(bot.notify_new_request(video)) is False
+
+    assert len(taken) == 1
+    assert ("photo" in taken[0]) == (form == "photo")
+    assert ("parse_mode" in taken[0]) == (form != "plain text")
+    assert store.get_video("dQw4w9WgXcQ")["notified_at"] is None
+
+
+def test_unconfirmed_card_goes_again_only_after_five_minutes(harness, no_proxy):
+    bot, store, telegram = harness
+    _request(store)
+    taken = _never_confirms(telegram)
+
+    for _ in range(3):  # the next passes, or a child asking again, do not repeat it
+        assert asyncio.run(bot._delivery_pass()) is False
+    assert len(taken) == 1
+
+    _minutes_pass(bot, 4.9)
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert len(taken) == 1
+
+    _minutes_pass(bot, 0.1)
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert len(taken) == 2  # one copy, and the five minutes start again
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert len(taken) == 2
+
+    telegram.fail_if = None  # Telegram has caught up
+    _minutes_pass(bot, 5)
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert store.get_video("dQw4w9WgXcQ")["notified_at"] is not None
+    assert bot._unconfirmed_cards == {}
+
+
+@pytest.mark.parametrize("cause", [httpx.ConnectTimeout("no connection"), httpx.PoolTimeout("no free connection")])
+def test_card_that_never_left_is_tried_in_every_form_and_again_next_pass(harness, no_proxy, cause):
+    bot, store, telegram = harness
+    _request(store)
+    telegram.fail = [_timed_out(cause) for _ in range(2)]
+
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert telegram.fail == []  # Markdown and plain text were both tried
+
+    assert asyncio.run(bot._delivery_pass()) is True  # with no wait in between
+    assert len(telegram.cards) == 1
+
+
+def test_unconfirmed_card_does_not_hold_back_other_requests(harness, no_proxy):
+    bot, store, telegram = harness
+    store.create_profile("kid2", "Sam")
+    _request(store, profile_id="default")
+    _age(store, "requested_at", "dQw4w9WgXcQ", "-5 minutes")
+    _request(store, profile_id="kid2")  # the same video, asked for by another child
+    taken = _never_confirms(telegram)
+
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert len(taken) == 1
+    telegram.fail_if = None
+
+    assert asyncio.run(bot._delivery_pass()) is False  # the first is still not known to have arrived
+    assert len(telegram.cards) == 1
+    assert store.get_video("dQw4w9WgXcQ", profile_id="kid2")["notified_at"] is not None
+    assert store.get_video("dQw4w9WgXcQ", profile_id="default")["notified_at"] is None
+
+
+def test_card_that_fails_outright_after_an_unconfirmed_one_is_tried_again_next_pass(harness, no_proxy):
+    bot, store, telegram = harness
+    _request(store)
+    _never_confirms(telegram)
+    asyncio.run(bot._delivery_pass())
+    telegram.fail_if = None
+    _minutes_pass(bot, 5)
+    telegram.fail = _down()
+
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert len(telegram.cards) == 1
+
+
+def test_failure_in_the_meantime_does_not_bring_the_next_copy_forward(harness, no_proxy):
+    bot, store, telegram = harness
+    video = _request(store)
+    _never_confirms(telegram)
+    asyncio.run(bot._delivery_pass())
+    telegram.fail_if = None
+    _minutes_pass(bot, 2)
+    telegram.fail = _down()
+    assert asyncio.run(bot.notify_new_request(video)) is False  # the Resend button
+
+    assert asyncio.run(bot._delivery_pass()) is False  # the first copy may still have arrived
+    assert telegram.sent == []
+
+    _minutes_pass(bot, 3)
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert len(telegram.cards) == 1
+
+
+def test_unconfirmed_card_does_not_hold_back_one_that_has_failed_more_often(harness, no_proxy):
+    bot, store, telegram = harness
+    _request(store, "aaaaaaaaaaa")
+    for _ in range(2):
+        telegram.fail = _down()
+        asyncio.run(bot._delivery_pass())
+    _request(store, "bbbbbbbbbbb")
+    taken = _never_confirms(telegram)
+    asyncio.run(bot._delivery_pass())
+    assert "bbbbbbbbbbb" in taken[0]["text"]  # fewest failed tries first, so it is still first next time
+    telegram.fail_if = None
+
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert store.get_video("aaaaaaaaaaa")["notified_at"] is not None
+    assert store.get_video("bbbbbbbbbbb")["notified_at"] is None
+
+
+def test_unconfirmed_card_is_forgotten_once_the_request_is_answered(harness, no_proxy):
+    bot, store, telegram = harness
+    _request(store)
+    _never_confirms(telegram)
+    asyncio.run(bot._delivery_pass())
+    store.update_status("dQw4w9WgXcQ", "approved")  # with the buttons of the copy that arrived
+
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert bot._unconfirmed_cards == {}
+
+
+def test_fresh_card_that_never_left_is_not_the_reminder_whatever_went_before(harness, no_proxy):
+    bot, store, telegram = harness
+    _told(store, message_id=None)
+    video = store.get_video("dQw4w9WgXcQ")
+    _never_confirms(telegram)
+    assert asyncio.run(bot.notify_new_request(video)) is False  # the child asked again
+    telegram.fail_if = None
+    telegram.fail = _down()
+
+    assert asyncio.run(bot._send_reminder(video)) is False
+    assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is None
+
+
+def test_next_pass_comes_no_later_than_an_unconfirmed_card_may_go_again(harness):
+    bot, store, telegram = harness
+    assert bot._next_wait(0) == 30
+    assert bot._next_wait(10) == 300
+
+    bot._unconfirmed_cards[("default", "dQw4w9WgXcQ")] = time.monotonic() - 280
+    assert 19 < bot._next_wait(0) <= 20
+    assert 19 < bot._next_wait(10) <= 20
+
+    # Its time has come, but it was not reached: no hurry, or the loop would spin.
+    bot._unconfirmed_cards[("default", "dQw4w9WgXcQ")] = time.monotonic() - 400
+    assert bot._next_wait(0) == 30
+    assert bot._next_wait(10) == 300
+
+
+def test_loop_repeats_an_unconfirmed_card_on_time_whatever_wakes_it(harness, no_proxy, monkeypatch, caplog):
+    bot, store, telegram = harness
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(delivery, "DELIVERY_INTERVAL", 0.01)
+    monkeypatch.setattr(delivery, "DELIVERY_SLOW_AFTER", 3)
+    monkeypatch.setattr(delivery, "DELIVERY_SLOW_INTERVAL", 0.3)
+    video = _request(store)
+    times: list[float] = []
+
+    def take(message):
+        times.append(time.monotonic())
+        asyncio.get_running_loop().call_later(0.2, bot.request_delivery, video)  # the child asks again
+        raise _timed_out(httpx.ReadTimeout("slow"))
+
+    telegram.fail_if = take
+
+    async def run():
+        bot._start_delivery()
+        for _ in range(400):
+            await asyncio.sleep(0.01)
+            if len(times) >= 4:
+                break
+        await bot._stop_delivery()
+
+    asyncio.run(run())
+    gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+    assert len(gaps) >= 3
+    assert all(0.3 <= gap < 0.45 for gap in gaps), gaps
+    said = [r.getMessage() for r in caplog.records if r.name == "bot.delivery"]
+    assert said == ["Could not deliver every request; will keep trying"]

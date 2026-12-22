@@ -5,10 +5,15 @@
 - Make sure `BRG_ADMIN_CHAT_ID` matches your account. The bot only responds to the configured admin.
 
 **The waiting page says "Can't reach your grown-up right now"**
-- The request is saved, but BrainRotGuard has not managed to send it to Telegram for a minute or more. It keeps trying and sends it as soon as it can, so nothing needs to be requested again.
+- The request is saved, but for a minute or more BrainRotGuard has not managed to send it to Telegram, or Telegram has not confirmed it. It keeps trying until Telegram confirms the request, so nothing needs to be requested again.
 - Check that the server can reach Telegram: `docker compose logs` shows the failed sends. If you use a relay, check `BRG_TELEGRAM_API_URL`.
 - Check that the bot has not been blocked or removed from the chat, and that `BRG_ADMIN_CHAT_ID` is right.
 - If Telegram could not be reached when BrainRotGuard started, the log says `Cannot reach Telegram` and the web app runs without the bot. It tries again every 30 seconds, and the log says `bot connected` when it gets through. A bot token that Telegram rejects still stops BrainRotGuard at start.
+
+**The same request arrives more than once in Telegram**
+- Telegram, or the relay in `BRG_TELEGRAM_API_URL`, takes the messages but confirms them too slowly. The log then says `Telegram did not confirm the notification`. BrainRotGuard can't tell whether the parent got the message, so it sends another copy every 5 minutes until one is confirmed or the request is answered.
+- The buttons work on any of the copies.
+- If the container has an `HTTPS_PROXY` or `ALL_PROXY` variable, a slow confirmation looks the same as a proxy that is down. The request is then retried as if it had not been sent: every 30 seconds, and every 5 minutes after 10 failed tries in a row, with up to three copies per try.
 
 **Videos won't play on the tablet**
 - If you set up DNS blocking, make sure `www.youtube.com` and `*.googlevideo.com` are allowlisted. These domains serve the actual video content.

@@ -9,14 +9,17 @@ request survives a failed send, an outage and a restart.
 
 import asyncio
 import logging
+import time
 
 from telegram.error import BadRequest
+
+from bot.approval import _reply_timed_out
 
 logger = logging.getLogger(__name__)
 
 DELIVERY_INTERVAL = 30  # seconds between passes
 DELIVERY_SLOW_AFTER = 10  # failed passes in a row before slowing down
-DELIVERY_SLOW_INTERVAL = 300  # seconds between passes once slowed down
+DELIVERY_SLOW_INTERVAL = 300  # seconds between passes once slowed down, and between tries of an unconfirmed card
 DEFAULT_REMINDER_MINUTES = 10  # for a bot built without a config
 
 
@@ -59,7 +62,7 @@ class DeliveryMixin:
                 pass
 
     async def _delivery_loop(self) -> None:
-        """Run a pass at once, then whenever woken and at least every _pass_delay() seconds."""
+        """Run a pass at once, then whenever woken and at least every _next_wait() seconds."""
         wake = self._delivery_wake
         failed_passes = 0  # in a row
         # Being cancelled is not enough to end this loop: on Python 3.11 wait_for() returns
@@ -84,9 +87,25 @@ class DeliveryMixin:
                 failed_passes += 1
 
             try:
-                await asyncio.wait_for(wake.wait(), timeout=_pass_delay(failed_passes))
+                await asyncio.wait_for(wake.wait(), timeout=self._next_wait(failed_passes))
             except asyncio.TimeoutError:
                 pass
+
+    def _hold_left(self, key: tuple[str, str]) -> float:
+        """Seconds before a card that went out unconfirmed may be sent again. 0 if it may go now.
+
+        The parent may well have that card, so it is repeated far less often than one
+        that never left.
+        """
+        sent = self._unconfirmed_cards.get(key)
+        if sent is None:
+            return 0
+        return max(0, sent + DELIVERY_SLOW_INTERVAL - time.monotonic())
+
+    def _next_wait(self, failed_passes: int) -> float:
+        """Seconds to wait before the next pass: _pass_delay(), or less if a held card is due sooner."""
+        holds = [self._hold_left(key) for key in self._unconfirmed_cards]
+        return min([_pass_delay(failed_passes), *(left for left in holds if left > 0)])
 
     async def _delivery_pass(self) -> bool:
         """Send whatever is due. Returns True unless something could not be sent or recorded."""
@@ -106,7 +125,7 @@ class DeliveryMixin:
         # anything is sent: a note made while this pass is sending is about a request
         # that is not in the list yet, and it has to be there for the next pass.
         waiting = {(row["profile_id"], row["video_id"]) for row in rows}
-        for notes in (self._delivery_failures, self._unrecorded_cards):
+        for notes in (self._delivery_failures, self._unrecorded_cards, self._unconfirmed_cards):
             for key in notes.keys() - waiting:
                 del notes[key]
 
@@ -132,6 +151,10 @@ class DeliveryMixin:
                     ok = False
                 else:
                     del self._unrecorded_cards[key]
+                continue
+
+            if self._hold_left(key) > 0:
+                ok = False  # not known to have arrived, so not delivered yet
                 continue
 
             if await self.notify_new_request(video, profile_id=profile_id):
@@ -196,7 +219,8 @@ class DeliveryMixin:
         """Remind the parent about one request, and record it. Returns True once it has gone.
 
         The reminder is a reply to the card, so that its buttons are one tap away. If
-        the card is gone, a fresh card is the reminder.
+        the card is gone, a fresh card is the reminder. One that is not confirmed in time
+        counts as sent: it may have arrived, and there is only ever one.
         """
         video_id, profile_id = video["video_id"], video["profile_id"]
         card_id = video.get("notify_message_id")
@@ -211,10 +235,17 @@ class DeliveryMixin:
                 logger.info(f"Could not reply to the notification about video {video_id} ({e}); sending a new one")
                 card_id = None
             except Exception as e:
-                logger.warning(f"Failed to send the reminder about video {video_id}: {e}")
-                return False
-        if not card_id and not await self.notify_new_request(video, profile_id=profile_id):
-            return False
+                if not _reply_timed_out(e):
+                    logger.warning(f"Failed to send the reminder about video {video_id}: {e}")
+                    return False
+                logger.warning(f"Telegram did not confirm the reminder about video {video_id} in time; "
+                               "it may have arrived, so it counts as sent")
+        if not card_id:
+            key = (profile_id, video_id)
+            unconfirmed_before = self._unconfirmed_cards.get(key)
+            if (not await self.notify_new_request(video, profile_id=profile_id)
+                    and self._unconfirmed_cards.get(key) == unconfirmed_before):
+                return False  # it never left
 
         try:
             self.video_store.mark_reminded(video_id, profile_id)
