@@ -671,6 +671,98 @@ class TestStatusAPI:
 
 
 # ---------------------------------------------------------------------------
+# Waiting page states
+# ---------------------------------------------------------------------------
+
+def _visible_wait_blocks(page: str) -> list[str]:
+    """States whose block on the waiting page is not hidden."""
+    blocks = re.findall(r'<div data-wait="(\w+)"( style="display:none")?>', page)
+    assert [state for state, _ in blocks] == ["sending", "unreachable", "waiting", "no_answer"]
+    return [state for state, hidden in blocks if not hidden]
+
+
+class TestWaitingPage:
+    def _pending(self, store, video_id, requested_ago=None, told_ago=None):
+        """A pending request, optionally asked and/or delivered some SQLite interval ago."""
+        cs = ChildStore(store, "default")
+        cs.add_video(video_id=video_id, title="Waiting Test", channel_name="Test Channel")
+        if told_ago is not None:
+            store.mark_notified(video_id, message_id=1)
+            store.conn.execute(
+                "UPDATE videos SET notified_at = datetime('now', ?) WHERE video_id = ?",
+                (told_ago, video_id),
+            )
+        if requested_ago is not None:
+            store.conn.execute(
+                "UPDATE videos SET requested_at = datetime('now', ?) WHERE video_id = ?",
+                (requested_ago, video_id),
+            )
+        store.conn.commit()
+
+    @pytest.mark.parametrize("requested_ago, told_ago, state", [
+        (None, None, "sending"),
+        ("-2 minutes", None, "unreachable"),
+        ("-2 minutes", "-0 seconds", "waiting"),
+        ("-20 minutes", "-6 minutes", "no_answer"),
+    ])
+    def test_status_reports_the_wait_state(self, auth_client, store, requested_ago, told_ago, state):
+        self._pending(store, "waitVid1234", requested_ago, told_ago)
+        resp = auth_client.get("/api/status/waitVid1234")
+        assert resp.json() == {"status": "pending", "wait": state}
+
+    def test_status_for_answered_and_unknown_videos_is_unchanged(self, auth_client, store):
+        cs = ChildStore(store, "default")
+        cs.add_video(video_id="apprvdVid12", title="Approved", channel_name="Test Channel")
+        cs.update_status("apprvdVid12", "approved")
+        cs.add_video(video_id="deniedVid12", title="Denied", channel_name="Test Channel")
+        cs.update_status("deniedVid12", "denied")
+        assert auth_client.get("/api/status/apprvdVid12").json() == {"status": "approved"}
+        assert auth_client.get("/api/status/deniedVid12").json() == {"status": "denied"}
+        assert auth_client.get("/api/status/notExist11c").json() == {"status": "not_found"}
+
+    @pytest.mark.parametrize("requested_ago, told_ago, state, message", [
+        (None, None, "sending", "Sending your request..."),
+        ("-2 minutes", None, "unreachable", "Can't reach your grown-up right now"),
+        ("-2 minutes", "-0 seconds", "waiting", "Waiting for approval..."),
+        ("-20 minutes", "-6 minutes", "no_answer", "No answer yet"),
+    ])
+    def test_page_shows_one_block_for_the_state(self, auth_client, store, requested_ago, told_ago, state, message):
+        self._pending(store, "waitVid1234", requested_ago, told_ago)
+        resp = auth_client.get("/pending/waitVid1234")
+        assert resp.status_code == 200
+        page = html.unescape(resp.text)
+        assert _visible_wait_blocks(page) == [state]
+        assert message in page
+
+    def test_page_stops_the_spinner_only_when_there_is_no_answer(self, auth_client, store):
+        self._pending(store, "spinVid1234", "-2 minutes", "-0 seconds")
+        self._pending(store, "idleVid1234", "-20 minutes", "-6 minutes")
+        waiting = auth_client.get("/pending/spinVid1234").text
+        no_answer = auth_client.get("/pending/idleVid1234").text
+        assert '<div class="spinner" id="pending-spinner">' in waiting
+        assert '<div class="spinner" id="pending-spinner" style="display:none">' in no_answer
+
+    def test_no_answer_block_offers_the_way_back(self, auth_client, store):
+        self._pending(store, "idleVid1234", "-20 minutes", "-6 minutes")
+        page = auth_client.get("/pending/idleVid1234").text
+        no_answer_block = page.split('<div data-wait="no_answer">')[1].split("</div>")[0]
+        assert '<a href="/" class="back-link back-link-home back-link-previous">' in no_answer_block
+        assert page.count('class="back-link back-link-home back-link-previous"') == 1
+
+    def test_page_script_switches_blocks_on_the_wait_field(self, auth_client, store):
+        self._pending(store, "waitVid1234")
+        page = auth_client.get("/pending/waitVid1234").text
+        assert "data.wait" in page
+        assert "pending-spinner" in page
+
+    def test_page_says_grown_up_not_parent(self, auth_client, store):
+        self._pending(store, "waitVid1234")
+        page = html.unescape(auth_client.get("/pending/waitVid1234").text)
+        assert "your grown-up" in page
+        assert "parent" not in page.split('<div class="pending-status">')[1].split("<script>")[0]
+
+
+# ---------------------------------------------------------------------------
 # Watch page
 # ---------------------------------------------------------------------------
 

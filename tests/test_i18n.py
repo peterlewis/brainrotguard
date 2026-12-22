@@ -54,3 +54,14 @@ class TestRequestDeliveryStrings:
 
     def test_english_falls_back_to_the_key(self):
         assert t("en", "Still waiting for an answer: {title}", title="Sintel") == "Still waiting for an answer: Sintel"
+
+    def test_waiting_page_strings(self):
+        assert t("nb", "Sending your request...") == "Sender forespørselen din..."
+        assert t("nb", "Can't reach your grown-up right now") == "Får ikke kontakt med en voksen akkurat nå"
+        assert t("nb", "Ask them in person. Your request is saved and we'll keep trying.") == (
+            "Si fra til en voksen. Forespørselen din er lagret, og vi prøver igjen."
+        )
+        assert t("nb", "No answer yet") == "Ikke noe svar ennå"
+        assert t("nb", "Your request is saved. You can watch something else and check Requests later.") == (
+            "Forespørselen din er lagret. Du kan se noe annet og sjekke Forespørsler senere."
+        )

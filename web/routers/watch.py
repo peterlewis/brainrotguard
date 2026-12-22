@@ -10,7 +10,7 @@ from web.deps import get_child_store, get_extractor
 from web.helpers import (
     VIDEO_ID_RE, HeartbeatRequest,
     _HEARTBEAT_MIN_INTERVAL, _HEARTBEAT_EVICT_AGE,
-    base_ctx, resolve_video_category,
+    base_ctx, request_wait_state, resolve_video_category,
     get_time_limit_info, get_category_time_info,
     get_schedule_info, get_next_start_time,
 )
@@ -45,6 +45,7 @@ async def pending_video(request: Request, video_id: str):
             **base_ctx(request),
             "video": video,
             "poll_interval": poll_interval,
+            "wait_state": request_wait_state(video),
         })
 
 
@@ -152,6 +153,8 @@ async def api_status(request: Request, video_id: str):
     if not video:
         return JSONResponse({"status": "not_found"})
 
+    if video["status"] == "pending":
+        return JSONResponse({"status": "pending", "wait": request_wait_state(video)})
     return JSONResponse({"status": video["status"]})
 
 
