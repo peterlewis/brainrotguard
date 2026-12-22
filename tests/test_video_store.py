@@ -848,3 +848,43 @@ class TestRequestDelivery:
             assert [r["video_id"] for r in reopened.get_undelivered_requests()] == ["fresh123456"]
         finally:
             reopened.close()
+
+
+DETAILS = dict(description="About it", published_on="2014-06-05", age_limit=18, live_status="is_live")
+
+
+class TestRequestDetails:
+    def test_request_keeps_its_details_while_it_waits(self, video_store):
+        row = video_store.add_video("dQw4w9WgXcQ", "Test Video", "Test Channel", **DETAILS)
+        assert {k: row[k] for k in DETAILS} == DETAILS
+        assert {k: video_store.get_undelivered_requests()[0][k] for k in DETAILS} == DETAILS
+
+    @pytest.mark.parametrize("status", ["approved", "denied"])
+    def test_details_are_cleared_when_a_request_is_decided(self, video_store, status):
+        video_store.add_video("dQw4w9WgXcQ", "Test Video", "Test Channel", **DETAILS)
+        video_store.update_status("dQw4w9WgXcQ", status)
+        row = video_store.get_video("dQw4w9WgXcQ")
+        assert row["status"] == status
+        assert [row[k] for k in DETAILS] == [None] * 4
+
+    def test_database_without_detail_columns_is_upgraded(self, tmp_path):
+        import sqlite3
+        db = tmp_path / "old.db"
+        store = VideoStore(db_path=str(db))
+        store.add_video("dQw4w9WgXcQ", "Test Video", "Test Channel")
+        store.close()
+        # Put the file back to how it looked before the details were saved.
+        conn = sqlite3.connect(db)
+        for column in DETAILS:
+            conn.execute(f"ALTER TABLE videos DROP COLUMN {column}")
+        conn.commit()
+        conn.close()
+
+        upgraded = VideoStore(db_path=str(db))
+        try:
+            row = upgraded.get_video("dQw4w9WgXcQ")
+            assert row["status"] == "pending"
+            assert row["title"] == "Test Video"
+            assert [row[k] for k in DETAILS] == [None] * 4
+        finally:
+            upgraded.close()

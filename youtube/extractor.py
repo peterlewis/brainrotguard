@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from typing import Callable, Optional, Protocol, runtime_checkable
 from urllib.parse import urlparse
 import yt_dlp
@@ -77,6 +78,34 @@ def _ydl_opts() -> dict:
     }
 
 
+_DESCRIPTION_MAX = 2000  # characters kept; the card shows far fewer
+
+
+def _iso_date(yyyymmdd: Optional[str]) -> Optional[str]:
+    """Turn yt-dlp's YYYYMMDD into YYYY-MM-DD, or None if it is missing or not a date."""
+    try:
+        return datetime.strptime(yyyymmdd, "%Y%m%d").strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None
+
+
+def _card_details(info: dict) -> dict:
+    """What the parent's card says about a video beyond the basics; None for anything missing or odd."""
+    description = info.get('description')
+    if not isinstance(description, str):
+        description = ""
+    # Half of a surrogate pair cannot be stored, and would fail the whole request.
+    description = description[:_DESCRIPTION_MAX].encode("utf-8", "replace").decode("utf-8")
+    age_limit = info.get('age_limit')
+    live_status = info.get('live_status')
+    return {
+        'description': description or None,
+        'published_on': _iso_date(info.get('upload_date')),
+        'age_limit': age_limit if isinstance(age_limit, int) else None,
+        'live_status': live_status if isinstance(live_status, str) else None,
+    }
+
+
 async def extract_metadata(video_id: str) -> Optional[dict]:
     """Extract metadata for a single YouTube video."""
     def _extract():
@@ -94,6 +123,7 @@ async def extract_metadata(video_id: str) -> Optional[dict]:
                     'duration': info.get('duration'),
                     'view_count': info.get('view_count'),
                     'is_short': _is_short_url(info.get('webpage_url')),
+                    **_card_details(info),
                 }
         except Exception as e:
             logger.error(f"Failed to extract metadata for {video_id}: {e}")

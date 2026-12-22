@@ -1,7 +1,10 @@
 """Tests for pure (no-network) functions in youtube/extractor.py."""
 
+import asyncio
+
 import pytest
 
+import youtube.extractor as yt
 from youtube.extractor import (
     extract_video_id,
     format_duration,
@@ -100,3 +103,57 @@ class TestIsShortUrl:
 
     def test_empty(self):
         assert _is_short_url("") is False
+
+
+class TestMetadataDetails:
+    """What a video's lookup says beyond its title, channel and length."""
+
+    @pytest.fixture
+    def lookup(self, monkeypatch):
+        """Look a video up, with YouTube's answer given as keywords."""
+        def _lookup(**info):
+            class FakeYoutubeDL:
+                def __init__(self, opts):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def extract_info(self, url, download=False):
+                    return {"id": "dQw4w9WgXcQ", "title": "Test Video", "channel": "Test Channel", **info}
+
+            monkeypatch.setattr(yt.yt_dlp, "YoutubeDL", FakeYoutubeDL)
+            return asyncio.run(yt.extract_metadata("dQw4w9WgXcQ"))
+        return _lookup
+
+    def test_metadata_includes_the_details_for_the_card(self, lookup):
+        meta = lookup(description="Line one", upload_date="20140605", age_limit=18, live_status="not_live")
+        assert meta["description"] == "Line one"
+        assert meta["published_on"] == "2014-06-05"
+        assert meta["age_limit"] == 18
+        assert meta["live_status"] == "not_live"
+
+    def test_long_description_is_cut_to_2000_characters(self, lookup):
+        meta = lookup(description="x" * 5000)
+        assert len(meta["description"]) == 2000
+
+    @pytest.mark.parametrize("upload_date", [None, "", "2014", "not a date"])
+    def test_missing_or_odd_details_come_back_empty(self, lookup, upload_date):
+        meta = lookup(upload_date=upload_date)
+        assert meta["title"] == "Test Video"
+        assert [meta[k] for k in ("description", "published_on", "age_limit", "live_status")] == [None] * 4
+
+    def test_empty_description_comes_back_as_none(self, lookup):
+        assert lookup(description="")["description"] is None
+
+    def test_details_of_the_wrong_type_come_back_empty(self, lookup):
+        meta = lookup(description=["a"], upload_date=20140605.5, age_limit="18+", live_status={"a": 1})
+        assert meta["title"] == "Test Video"
+        assert [meta[k] for k in ("description", "published_on", "age_limit", "live_status")] == [None] * 4
+
+    def test_description_with_half_an_emoji_can_be_saved(self, lookup):
+        # SQLite refuses text that holds half of a surrogate pair.
+        assert lookup(description="Hi \ud83d there")["description"] == "Hi ? there"
