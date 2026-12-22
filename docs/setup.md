@@ -149,6 +149,16 @@ docker compose -f docker-compose.example.yml pull
 docker compose -f docker-compose.example.yml up -d
 ```
 
+### Running an unreleased build
+
+Every change merged to `main` is built and published as an `edge` image, so you can try it before it is released. Point the `image:` line of your compose file (on Unraid, the **Repository** field) at:
+
+```text
+ghcr.io/<owner>/brainrotguard:edge
+```
+
+where `<owner>` is the lowercase GitHub owner of the repository you want to follow, then pull and restart as above. `edge` follows `main` and moves with every merge; each of those builds is also tagged `sha-<short commit>` if you want to stay on one. `latest` and the version tags (such as `1.33.0`) are releases only, so switch back to `latest` to return to releases. If the pull is refused, the image is private: make the package public in its GitHub settings, or run `docker login ghcr.io` first.
+
 ## Installing on Unraid
 
 ### Option A: Community Apps (Recommended)
