@@ -1,18 +1,30 @@
 # Changelog
 ## Unreleased
 
+**Added**
+- One reminder for an unanswered request: if a request is still pending 10 minutes after the parent was notified, the bot replies to the notification with "Still waiting for an answer". Set the delay with `telegram.reminder_minutes` / `BRG_REMINDER_MINUTES`; `0` turns reminders off. A reminder that Telegram takes but does not confirm in time counts as sent and is not repeated.
+- The waiting page says what is happening: sending the request, can't reach a grown-up, waiting for approval, or no answer yet. After 5 minutes without an answer the spinner stops and the page offers a way back.
+
 **Fixed**
 - Failed watch-time reports no longer turn into free time. Previously a report that failed (network error, timeout, 5xx, 429) was dropped and the video kept playing uncounted. Watch time is now measured by the server between player check-ins: the player reports only whether it is playing, paused or ended, and no number from the browser is added to the watch log.
 - Opening a second video in another tab no longer switches off counting for the first. Each open player is counted on its own.
 - Videos with no time limit (an unlimited category, or no limits set) are now counted, and they now stop when the schedule closes or the parent revokes them.
 - Pausing no longer erases watched seconds. A report less than 8 seconds after the previous one used to be credited as 0.
 - A video with no category of its own is now counted in the same category whose limit applies to it. The limit looked its channel up by name, but the daily totals matched channels only by ID, so a video from a channel added before its ID was known could play as educational while its time came out of the entertainment budget.
+- A video request whose Telegram notification could not be sent is no longer lost. The request is marked as not yet delivered and the bot retries every 30 seconds (every 5 minutes after 10 failed tries in a row) until it is sent, including after a restart. A notification that Telegram takes but does not confirm in time may have arrived, so it is sent again only every 5 minutes, one copy at a time.
+- Requesting a video no longer waits on Telegram: the waiting page opens at once even when Telegram is slow or unreachable.
+- BrainRotGuard no longer fails to start when Telegram is unreachable. The web app starts without the bot, approved videos play, and the bot tries again every 30 seconds until it connects. A bot token that Telegram rejects still stops it at start.
 
 **Changed**
 - If the tablet cannot reach BrainRotGuard for 25 seconds, the video pauses under a "Connection lost" cover and carries on by itself when the connection is back.
 - Videos in a category with no limit now appear in `/watch`, `/logs` and the activity page. Reported totals will be higher than before, because that time was never recorded.
 - A video stops within about 10 seconds when the schedule closes or the parent taps Revoke, even if it has no time limit.
 - Two players open on one profile each use up the time budget.
+
+**Notes**
+- Three columns are added to the `videos` table on first start (`notified_at`, `notify_message_id`, `reminded_at`), and one row to `settings`. Requests that were already pending are marked as delivered and reminded, so nothing is sent for them after the upgrade.
+- `docker-compose.yml` and `docker-compose.example.yml` now pass `BRG_REMINDER_MINUTES` to the container. If you keep your own copy of a compose file, add that line to use the variable.
+- If you go back to an older version and later upgrade again, requests made on the older version that are still pending are announced once more after the upgrade.
 
 ## v1.33.0 - 2026-09-29
 

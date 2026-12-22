@@ -9,16 +9,51 @@
         <p class="pending-channel">{{ video.channel_name }}</p>
     </div>
 
+    {# One block per state the request can be in while pending; the script below
+       switches between them as /api/status reports. Hidden with inline styles so
+       the page does not depend on a stylesheet the service worker may serve stale. #}
+    {% macro hide(unless) %}{% if not unless %} style="display:none"{% endif %}{% endmacro %}
     <div class="pending-status">
-        <div class="spinner"></div>
-        <p class="pending-message">{{ t("Waiting for approval...") }}</p>
-        <p class="pending-hint">{{ t("This page updates automatically when a decision is made") }}</p>
+        <div class="spinner" id="pending-spinner"{{ hide(wait_state != 'no_answer') }}></div>
+        <div data-wait="sending"{{ hide(wait_state == 'sending') }}>
+            <p class="pending-message">{{ t("Sending your request...") }}</p>
+            <p class="pending-hint">{{ t("This page updates automatically when a decision is made") }}</p>
+        </div>
+        <div data-wait="unreachable"{{ hide(wait_state == 'unreachable') }}>
+            <p class="pending-message">{{ t("Can't reach your grown-up right now") }}</p>
+            <p class="pending-hint">{{ t("Ask them in person. Your request is saved and we'll keep trying.") }}</p>
+        </div>
+        <div data-wait="waiting"{{ hide(wait_state == 'waiting') }}>
+            <p class="pending-message">{{ t("Waiting for approval...") }}</p>
+            <p class="pending-hint">{{ t("This page updates automatically when a decision is made") }}</p>
+        </div>
+        <div data-wait="no_answer"{{ hide(wait_state == 'no_answer') }}>
+            <p class="pending-message">{{ t("No answer yet") }}</p>
+            <p class="pending-hint">{{ t("Your request is saved. You can watch something else and check Requests later.") }}</p>
+            <a href="/" class="back-link back-link-home back-link-previous">{{ t("Back") }}</a>
+        </div>
     </div>
 </div>
 
 <script>
 (function() {
     const videoId = {{ video.video_id | tojson }};
+    const spinner = document.getElementById('pending-spinner');
+    const blocks = document.querySelectorAll('[data-wait]');
+
+    // Show the block for one waiting state and hide the rest. A state this
+    // page has no block for changes nothing.
+    function showWait(state) {
+        let known = false;
+        for (let i = 0; i < blocks.length; i++) {
+            if (blocks[i].getAttribute('data-wait') === state) known = true;
+        }
+        if (!known) return;
+        for (let i = 0; i < blocks.length; i++) {
+            blocks[i].style.display = blocks[i].getAttribute('data-wait') === state ? '' : 'none';
+        }
+        spinner.style.display = state === 'no_answer' ? 'none' : '';
+    }
 
     function checkStatus() {
         fetch(`/api/status/${videoId}`)
@@ -28,6 +63,8 @@
                     window.location.href = `/watch/${videoId}`;
                 } else if (data.status === 'denied') {
                     window.location.href = `/pending/${videoId}`;
+                } else if (data.status === 'pending' && data.wait) {
+                    showWait(data.wait);
                 }
             })
             .catch(error => console.error('Status check failed:', error));

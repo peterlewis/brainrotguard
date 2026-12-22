@@ -1,5 +1,6 @@
 """Shared constants, models, and helper functions used across web routers."""
 
+from datetime import datetime, timezone
 from typing import Literal, Optional
 import re
 import secrets
@@ -39,6 +40,10 @@ _ERROR_MESSAGES = {
     "fetch_failed": "Couldn't load video info \u2014 it may be private, age-restricted, or region-locked.",
 }
 
+# Waiting page
+UNREACHABLE_AFTER = 60  # seconds without a parent being told before the page says so
+NO_ANSWER_AFTER = 300  # seconds since a parent was told before the page stops the spinner
+
 
 class HeartbeatRequest(BaseModel):
     # Unknown fields (such as ``seconds`` from pages opened before server-side
@@ -77,6 +82,27 @@ def validate_csrf(request: Request, token: str) -> bool:
 def get_child_name(request: Request) -> str:
     """Get the current child's display name from session."""
     return request.session.get("child_name", "")
+
+
+def request_wait_state(video: dict, now: Optional[datetime] = None) -> str:
+    """What is happening with a pending request, for the child's waiting page.
+
+    "sending" or "unreachable" while no parent has been told about it, "waiting" or
+    "no_answer" once one has.
+    """
+    now = now or datetime.now(timezone.utc)
+
+    def age(timestamp: Optional[str]) -> float:
+        """Seconds since a database timestamp; 0 if it is missing or unreadable."""
+        try:
+            then = datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            return 0
+        return (now - then).total_seconds()
+
+    if video.get("notified_at"):
+        return "no_answer" if age(video["notified_at"]) >= NO_ANSWER_AFTER else "waiting"
+    return "unreachable" if age(video.get("requested_at")) >= UNREACHABLE_AFTER else "sending"
 
 
 def base_ctx(request: Request) -> dict:

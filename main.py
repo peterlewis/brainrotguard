@@ -74,8 +74,10 @@ class BrainRotGuard:
 
         # Wire dependencies onto app.state (replaces old setup() call)
         async def notify_callback(video: dict, profile_id: str = "default"):
+            # Hands the request to the bot's delivery loop and returns at once,
+            # so the child's page never waits on Telegram.
             if self.bot:
-                await self.bot.notify_new_request(video, profile_id=profile_id)
+                self.bot.request_delivery(video, profile_id)
 
         async def time_limit_cb(used_min: float, limit_min: int,
                                 category: str = "", profile_id: str = "default"):
@@ -126,9 +128,10 @@ class BrainRotGuard:
         self.running = True
         await self.setup()
 
-        # Start Telegram bot
+        # Start Telegram bot. If Telegram cannot be reached, go on without it:
+        # the bot keeps trying in the background and connects when it can.
         if self.bot:
-            await self.bot.start()
+            await self.bot.start_and_keep_trying()
 
         # Start FastAPI via uvicorn
         uvi_level = logging.getLogger().getEffectiveLevel()

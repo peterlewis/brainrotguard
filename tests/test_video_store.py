@@ -568,3 +568,283 @@ class TestChannelLookupIndex:
             _assert_channel_id_is_searched(store)
         finally:
             store.close()
+
+
+def _age(store, column, video_id, modifier, profile_id="default"):
+    """Move one of a request's timestamps into the past, e.g. modifier='-11 minutes'."""
+    store.conn.execute(
+        f"UPDATE videos SET {column} = datetime('now', ?) WHERE video_id = ? AND profile_id = ?",
+        (modifier, video_id, profile_id),
+    )
+    store.conn.commit()
+
+
+def _second_connection(store):
+    """Another connection to the store's file, as a second program would have."""
+    import sqlite3
+    return sqlite3.connect(store.conn.execute("PRAGMA database_list").fetchone()[2])
+
+
+class TestRequestDelivery:
+    def test_new_request_has_no_delivery_marks(self, video_store):
+        v = video_store.add_video("newreq12345", "New", "Ch")
+        assert v["notified_at"] is None
+        assert v["notify_message_id"] is None
+        assert v["reminded_at"] is None
+
+    def test_mark_notified_records_time_and_message_id(self, video_store):
+        video_store.add_video("told1234567", "Told", "Ch")
+        video_store.mark_notified("told1234567", message_id=501)
+        v = video_store.get_video("told1234567")
+        assert v["notified_at"] is not None
+        assert v["notify_message_id"] == 501
+
+    def test_second_mark_notified_keeps_first_time_and_takes_new_message_id(self, video_store):
+        video_store.add_video("twice123456", "Twice", "Ch")
+        video_store.mark_notified("twice123456", message_id=1)
+        _age(video_store, "notified_at", "twice123456", "-20 minutes")
+        first = video_store.get_video("twice123456")["notified_at"]
+        video_store.mark_notified("twice123456", message_id=2)
+        v = video_store.get_video("twice123456")
+        assert v["notified_at"] == first
+        assert v["notify_message_id"] == 2
+
+    def test_mark_notified_without_message_id_keeps_stored_id(self, video_store):
+        video_store.add_video("keepid12345", "Keep", "Ch")
+        video_store.mark_notified("keepid12345", message_id=7)
+        video_store.mark_notified("keepid12345")
+        assert video_store.get_video("keepid12345")["notify_message_id"] == 7
+
+    def test_marks_are_per_profile(self, video_store):
+        video_store.add_video("shared12345", "Shared", "Ch", profile_id="default")
+        video_store.add_video("shared12345", "Shared", "Ch", profile_id="kid2")
+        video_store.mark_notified("shared12345", profile_id="kid2", message_id=9)
+        video_store.mark_reminded("shared12345", profile_id="kid2")
+        other = video_store.get_video("shared12345", profile_id="default")
+        assert other["notified_at"] is None and other["reminded_at"] is None
+        marked = video_store.get_video("shared12345", profile_id="kid2")
+        assert marked["notified_at"] is not None and marked["reminded_at"] is not None
+
+    def test_marks_are_saved_where_another_connection_can_read_them(self, video_store):
+        video_store.add_video("saved123456", "Saved", "Ch")
+
+        def stored():
+            other = _second_connection(video_store)
+            try:
+                return other.execute(
+                    "SELECT notified_at IS NOT NULL, reminded_at IS NOT NULL FROM videos "
+                    "WHERE video_id = 'saved123456'"
+                ).fetchone()
+            finally:
+                other.close()
+
+        video_store.mark_notified("saved123456", message_id=3)
+        assert stored() == (1, 0)
+        video_store.mark_reminded("saved123456")
+        assert stored() == (1, 1)
+
+    @pytest.mark.parametrize("mark, column", [("mark_notified", "notified_at"), ("mark_reminded", "reminded_at")])
+    def test_mark_refused_by_a_locked_database_works_once_the_lock_is_gone(self, video_store, mark, column):
+        import sqlite3
+        video_store.add_video("locked12345", "Locked", "Ch")
+        video_store.conn.execute("PRAGMA busy_timeout = 0")  # refuse at once instead of waiting
+        other = _second_connection(video_store)
+        try:
+            other.execute("BEGIN IMMEDIATE")  # another program is writing to the file
+            with pytest.raises(sqlite3.OperationalError):
+                getattr(video_store, mark)("locked12345")
+            video_store.get_video("locked12345")  # the app goes on reading meanwhile
+            other.execute("UPDATE videos SET title = 'Changed'")
+            other.commit()
+        finally:
+            other.close()
+        getattr(video_store, mark)("locked12345")
+        assert video_store.get_video("locked12345")[column] is not None
+
+    def test_undelivered_requests_are_pending_untold_rows_of_every_profile_oldest_first(self, video_store):
+        for vid, profile in [("older123456", "kid2"), ("newer123456", "default"),
+                             ("told1234567", "default"), ("approved123", "default"), ("denied12345", "default")]:
+            video_store.add_video(vid, vid, "Ch", profile_id=profile)
+        _age(video_store, "requested_at", "older123456", "-10 minutes", profile_id="kid2")
+        video_store.mark_notified("told1234567", message_id=1)
+        video_store.update_status("approved123", "approved")
+        video_store.update_status("denied12345", "denied")
+        rows = video_store.get_undelivered_requests()
+        assert [(r["video_id"], r["profile_id"]) for r in rows] == [
+            ("older123456", "kid2"), ("newer123456", "default"),
+        ]
+
+    def test_reminder_is_not_due_before_the_delay(self, video_store):
+        video_store.add_video("early123456", "Early", "Ch")
+        video_store.mark_notified("early123456", message_id=1)
+        _age(video_store, "notified_at", "early123456", "-9 minutes")
+        assert video_store.get_reminders_due(10) == []
+
+    def test_reminder_is_due_after_the_delay(self, video_store):
+        video_store.add_video("due12345678", "Due", "Ch")
+        video_store.mark_notified("due12345678", message_id=1)
+        _age(video_store, "notified_at", "due12345678", "-11 minutes")
+        assert [r["video_id"] for r in video_store.get_reminders_due(10)] == ["due12345678"]
+
+    def test_reminder_is_not_due_once_reminded(self, video_store):
+        video_store.add_video("done1234567", "Done", "Ch")
+        video_store.mark_notified("done1234567", message_id=1)
+        _age(video_store, "notified_at", "done1234567", "-11 minutes")
+        video_store.mark_reminded("done1234567")
+        assert video_store.get_video("done1234567")["reminded_at"] is not None
+        assert video_store.get_reminders_due(10) == []
+
+    def test_reminder_is_not_due_for_an_untold_or_answered_request(self, video_store):
+        video_store.add_video("untold12345", "Untold", "Ch")
+        _age(video_store, "requested_at", "untold12345", "-30 minutes")
+        video_store.add_video("answered123", "Answered", "Ch")
+        video_store.mark_notified("answered123", message_id=1)
+        _age(video_store, "notified_at", "answered123", "-11 minutes")
+        video_store.update_status("answered123", "approved")
+        assert video_store.get_reminders_due(10) == []
+
+    def test_reminder_is_dropped_a_day_after_it_fell_due(self, video_store):
+        video_store.add_video("stale123456", "Stale", "Ch")
+        video_store.mark_notified("stale123456", message_id=1)
+        _age(video_store, "notified_at", "stale123456", "-25 hours")
+        assert video_store.get_reminders_due(10) == []
+
+    def test_a_delay_longer_than_a_day_still_falls_due(self, video_store):
+        video_store.add_video("longwait123", "Long", "Ch")
+        video_store.mark_notified("longwait123", message_id=1)
+        _age(video_store, "notified_at", "longwait123", "-1499 minutes")
+        assert video_store.get_reminders_due(1500) == []
+        _age(video_store, "notified_at", "longwait123", "-1501 minutes")
+        assert [r["video_id"] for r in video_store.get_reminders_due(1500)] == ["longwait123"]
+        _age(video_store, "notified_at", "longwait123", "-2941 minutes")  # a day and a minute past due
+        assert video_store.get_reminders_due(1500) == []
+
+    def test_upgrade_marks_existing_requests_told_and_reminded(self, tmp_path):
+        import sqlite3
+        db = tmp_path / "old.db"
+        store = VideoStore(db_path=str(db))
+        store.add_video("oldpending1", "Old", "Ch")
+        store.close()
+        # Put the file back to how it looked before this feature existed.
+        conn = sqlite3.connect(db)
+        for column in ("notified_at", "notify_message_id", "reminded_at"):
+            conn.execute(f"ALTER TABLE videos DROP COLUMN {column}")
+        conn.execute("DELETE FROM settings WHERE key = 'request_delivery_ready'")
+        conn.commit()
+        conn.close()
+
+        upgraded = VideoStore(db_path=str(db))
+        try:
+            v = upgraded.get_video("oldpending1")
+            assert v["notified_at"] == v["requested_at"]
+            assert v["reminded_at"] == v["requested_at"]
+            assert upgraded.get_undelivered_requests() == []
+            assert upgraded.get_reminders_due(0) == []
+        finally:
+            upgraded.close()
+
+    def test_upgrade_cut_short_after_the_columns_were_added_is_finished_next_time(self, tmp_path):
+        import sqlite3
+        db = tmp_path / "half.db"
+        store = VideoStore(db_path=str(db))
+        store.add_video("oldpending1", "Old", "Ch")
+        store.close()
+        # The columns are there, but the step that marks old requests never ran.
+        conn = sqlite3.connect(db)
+        conn.execute("DELETE FROM settings WHERE key = 'request_delivery_ready'")
+        conn.commit()
+        conn.close()
+
+        reopened = VideoStore(db_path=str(db))
+        try:
+            v = reopened.get_video("oldpending1")
+            assert v["notified_at"] == v["requested_at"]
+            assert v["reminded_at"] == v["requested_at"]
+            assert reopened.get_undelivered_requests() == []
+        finally:
+            reopened.close()
+
+    def test_upgrade_cut_short_while_marking_old_requests_is_done_again_next_time(self, tmp_path, monkeypatch):
+        import sqlite3
+        db = tmp_path / "cut.db"
+        store = VideoStore(db_path=str(db))
+        store.add_video("oldpending1", "Old", "Ch")
+        store.close()
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE videos SET notified_at = NULL, reminded_at = NULL")
+        conn.execute("DELETE FROM settings WHERE key = 'request_delivery_ready'")
+        conn.commit()
+        conn.close()
+
+        def refuse_marking(action, table, column, *rest):
+            marking = (action, table, column) == (sqlite3.SQLITE_UPDATE, "videos", "notified_at")
+            return sqlite3.SQLITE_DENY if marking else sqlite3.SQLITE_OK
+
+        class _CannotMark(sqlite3.Connection):
+            """A connection on which marking old requests fails, as if the start were cut short there."""
+
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.set_authorizer(refuse_marking)
+
+        connect = sqlite3.connect
+        with monkeypatch.context() as patched:
+            patched.setattr(sqlite3, "connect", lambda *args, **kwargs: connect(*args, factory=_CannotMark, **kwargs))
+            with pytest.raises(sqlite3.DatabaseError):
+                VideoStore(db_path=str(db))
+
+        reopened = VideoStore(db_path=str(db))
+        try:
+            v = reopened.get_video("oldpending1")
+            assert v["notified_at"] == v["requested_at"]
+            assert v["reminded_at"] == v["requested_at"]
+            assert reopened.get_undelivered_requests() == []
+        finally:
+            reopened.close()
+
+    def test_database_from_before_profiles_is_upgraded_too(self, tmp_path):
+        import sqlite3
+        db = tmp_path / "legacy.db"
+        conn = sqlite3.connect(db)
+        conn.executescript("""
+            CREATE TABLE videos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+                channel_name TEXT NOT NULL, thumbnail_url TEXT, duration INTEGER,
+                status TEXT NOT NULL DEFAULT 'pending', requested_at TEXT NOT NULL DEFAULT (datetime('now')),
+                decided_at TEXT, view_count INTEGER DEFAULT 0, last_viewed_at TEXT
+            );
+            CREATE TABLE channels (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, channel_name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                status TEXT NOT NULL DEFAULT 'allowed', added_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE TABLE watch_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL, duration INTEGER NOT NULL,
+                watched_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            INSERT INTO videos (video_id, title, channel_name) VALUES ('oldpending1', 'Old', 'Ch');
+        """)
+        conn.commit()
+        conn.close()
+
+        upgraded = VideoStore(db_path=str(db))
+        try:
+            v = upgraded.get_video("oldpending1")
+            assert v["profile_id"] == "default"
+            assert v["notified_at"] == v["requested_at"]
+            assert v["reminded_at"] == v["requested_at"]
+            assert v["notify_message_id"] is None
+            assert upgraded.get_undelivered_requests() == []
+        finally:
+            upgraded.close()
+
+    def test_reopening_an_upgraded_database_leaves_new_requests_untold(self, tmp_path):
+        db = tmp_path / "reopen.db"
+        store = VideoStore(db_path=str(db))
+        store.add_video("fresh123456", "Fresh", "Ch")
+        store.close()
+        reopened = VideoStore(db_path=str(db))
+        try:
+            assert reopened.get_video("fresh123456")["notified_at"] is None
+            assert [r["video_id"] for r in reopened.get_undelivered_requests()] == ["fresh123456"]
+        finally:
+            reopened.close()
