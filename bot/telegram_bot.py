@@ -74,6 +74,8 @@ class BrainRotGuardBot(SetupMixin, ApprovalMixin, ChannelMixin, TimeLimitMixin, 
         self.on_video_change = None  # callback when video status changes
         self._update_check_task = None  # background version check loop
         self._start_retry_task = None  # keeps trying to connect while Telegram is unreachable
+        # (profile_id, video_id) -> message id of a card that was sent but could not be recorded
+        self._unrecorded_cards: dict[tuple[str, str], Optional[int]] = {}
         # Load starter channels
         from data.starter_channels import load_starter_channels
         self._starter_channels = load_starter_channels(starter_channels_path)

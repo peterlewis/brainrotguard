@@ -17,12 +17,40 @@ logger = logging.getLogger(__name__)
 class ApprovalMixin:
     """Approval-related methods extracted from BrainRotGuardBot."""
 
-    async def notify_new_request(self, video: dict, profile_id: str = "default") -> None:
-        """Send parent a notification about a new video request with Approve/Deny buttons."""
+    async def notify_new_request(self, video: dict, profile_id: str = "default") -> bool:
+        """Send parent a notification about a video request, and record that it was sent.
+
+        Returns True once Telegram has taken the message.
+        """
         if not self._app:
             logger.warning("Bot not started, cannot send notification")
-            return
+            return False
 
+        video_id = video['video_id']
+        try:
+            message = await self._send_request_card(video, profile_id)
+        except Exception as e:
+            logger.error(f"Failed to notify about video {video_id}: {e}")
+            return False
+
+        key = (profile_id, video_id)
+        message_id = getattr(message, "message_id", None)
+        try:
+            self.video_store.mark_notified(video_id, profile_id, message_id)
+        except Exception as e:
+            # The parent has the card all the same. Remember it, so that it can be
+            # recorded later instead of being sent a second time.
+            logger.error(f"Sent the notification about video {video_id} but could not record it: {e}")
+            self._unrecorded_cards[key] = message_id
+        else:
+            self._unrecorded_cards.pop(key, None)
+        return True
+
+    async def _send_request_card(self, video: dict, profile_id: str = "default"):
+        """Send the card with its Approve/Deny buttons and return the sent message.
+
+        Raises if it cannot be sent in any form.
+        """
         video_id = video['video_id']
         title = video['title']
         channel_link = _channel_md_link(video['channel_name'], video.get('channel_id'))
@@ -115,19 +143,18 @@ class ApprovalMixin:
                         async with session.get(thumbnail_url) as resp:
                             if resp.status == 200:
                                 photo_data = BytesIO(await resp.read())
-                                await self._app.bot.send_photo(
+                                return await self._app.bot.send_photo(
                                     chat_id=self.admin_chat_target,
                                     photo=photo_data,
                                     caption=caption,
                                     reply_markup=keyboard,
                                     parse_mode=MD2,
                                 )
-                                return
                 except Exception as e:
                     logger.warning(f"Failed to send thumbnail: {e}")
 
             # Fallback: send text message without photo
-            await self._app.bot.send_message(
+            return await self._app.bot.send_message(
                 chat_id=self.admin_chat_target,
                 text=caption,
                 reply_markup=keyboard,
@@ -135,14 +162,11 @@ class ApprovalMixin:
             )
         except Exception as e:
             logger.warning(f"Markdown notification failed for video {video_id}: {e}")
-            try:
-                await self._app.bot.send_message(
-                    chat_id=self.admin_chat_target,
-                    text=plain_text,
-                    reply_markup=keyboard,
-                )
-            except Exception as fallback_error:
-                logger.error(f"Failed to notify about video {video_id}: {fallback_error}")
+            return await self._app.bot.send_message(
+                chat_id=self.admin_chat_target,
+                text=plain_text,
+                reply_markup=keyboard,
+            )
 
     async def _cb_child_select(self, query, update: Update, context, profile_id: str) -> None:
         """Handle child selector button press."""
