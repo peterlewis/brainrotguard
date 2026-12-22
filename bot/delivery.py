@@ -34,7 +34,9 @@ class DeliveryMixin:
     def request_delivery(self, video: dict, profile_id: str = "default") -> None:
         """Have a request sent to the parent. Returns at once; called by the web app."""
         if self._delivery_wake is None:
-            return  # not connected yet: the first pass after that finds the request
+            # Not connected. The first pass after connecting finds a request that the parent
+            # has not been told about; one the parent already has gets no fresh card.
+            return
         if video.get("notified_at"):
             # The child asked again for a request the parent already has: send a fresh card.
             task = asyncio.create_task(self.notify_new_request(video, profile_id=profile_id))
