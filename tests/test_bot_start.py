@@ -421,3 +421,59 @@ def test_rejected_token_still_stops_the_app_before_the_web_server(start_harness,
         asyncio.run(program.run())
 
     assert served == []
+
+
+# --- With the delivery loop ------------------------------------------------------
+
+def test_start_starts_the_delivery_loop_and_stop_stops_it(start_harness):
+    bot, _ = start_harness
+
+    async def scenario():
+        await bot.start()
+        task = bot._delivery_task
+        assert task is not None and not task.done()
+        await bot.stop()
+        assert task.done()
+        assert bot._delivery_task is None
+
+    asyncio.run(scenario())
+
+
+def test_failed_start_does_not_start_the_delivery_loop(start_harness):
+    bot, starts = start_harness
+    starts.plan.append(_unreachable())
+
+    with pytest.raises(NetworkError):
+        asyncio.run(bot.start())
+
+    assert bot._delivery_task is None
+
+
+def test_delivery_loop_is_running_before_the_first_run_message_goes_out(start_harness):
+    bot, starts = start_harness
+    loop_running = []
+    starts.on_send = lambda: loop_running.append(bot._delivery_task is not None)
+
+    async def scenario():
+        await bot.start()
+        await bot.stop()
+
+    asyncio.run(scenario())
+    assert loop_running[:1] == [True]
+
+
+def test_request_made_while_not_connected_gets_its_card_once_connected(start_harness):
+    bot, starts = start_harness
+    starts.plan.append(_unreachable())
+    store = bot.video_store
+
+    async def scenario():
+        assert await bot.start_and_keep_trying() is False
+        video = store.add_video("dQw4w9WgXcQ", "Test Video", "Test Channel")
+        bot.request_delivery(video, "default")  # the web app's call: nothing is listening yet
+        await _until(lambda: store.get_undelivered_requests() == [])
+        await bot.stop()
+
+    asyncio.run(scenario())
+    sent = starts.attempts[1][0].bot.sent
+    assert len([m for m in sent if "Test Video" in m.get("text", "")]) == 1

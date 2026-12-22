@@ -24,6 +24,7 @@ from bot.activity import ActivityMixin
 from bot.approval import ApprovalMixin
 from bot.channels import ChannelMixin
 from bot.commands import CommandsMixin
+from bot.delivery import DeliveryMixin
 from bot.setup import SetupMixin
 from bot.timelimits import TimeLimitMixin
 from data.child_store import ChildStore
@@ -54,7 +55,8 @@ def _telegram_unreachable(error: Exception) -> bool:
     return type(error) is TelegramError
 
 
-class BrainRotGuardBot(SetupMixin, ApprovalMixin, ChannelMixin, TimeLimitMixin, CommandsMixin, ActivityMixin):
+class BrainRotGuardBot(SetupMixin, ApprovalMixin, DeliveryMixin, ChannelMixin, TimeLimitMixin, CommandsMixin,
+                       ActivityMixin):
     """Telegram bot for parent video approval."""
 
     def __init__(self, bot_token: str, admin_chat_id: str, video_store, config=None,
@@ -76,6 +78,10 @@ class BrainRotGuardBot(SetupMixin, ApprovalMixin, ChannelMixin, TimeLimitMixin, 
         self._start_retry_task = None  # keeps trying to connect while Telegram is unreachable
         # (profile_id, video_id) -> message id of a card that was sent but could not be recorded
         self._unrecorded_cards: dict[tuple[str, str], Optional[int]] = {}
+        self._delivery_task = None  # the loop that delivers requests
+        self._delivery_wake = None  # set to make that loop run a pass now; None while it is not running
+        self._delivery_failures: dict[tuple[str, str], int] = {}  # (profile_id, video_id) -> failed tries
+        self._delivery_tasks: set = set()  # fresh cards being sent
         # Load starter channels
         from data.starter_channels import load_starter_channels
         self._starter_channels = load_starter_channels(starter_channels_path)
@@ -310,6 +316,7 @@ class BrainRotGuardBot(SetupMixin, ApprovalMixin, ChannelMixin, TimeLimitMixin, 
         # Set only now: the rest of the bot reads it as "the bot has started".
         self._app = app
         logger.info("BrainRotGuard bot started")
+        self._start_delivery()
 
         # First-run: send setup hub if channel list is empty
         try:
@@ -398,6 +405,7 @@ class BrainRotGuardBot(SetupMixin, ApprovalMixin, ChannelMixin, TimeLimitMixin, 
                 pass
         if self._update_check_task:
             self._update_check_task.cancel()
+        await self._stop_delivery()
         if self._app:
             logger.info("Stopping BrainRotGuard bot...")
             await self._app.updater.stop()

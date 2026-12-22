@@ -596,6 +596,28 @@ class TestRequestFlow:
         loc = resp.headers.get("location", "")
         assert "/pending/" in loc or "/watch/" in loc
 
+    def test_request_new_video_hands_the_stored_request_to_the_callback(self, auth_client):
+        notify_cb = auth_client.app.state.notify_callback
+        notify_cb.reset_mock()
+        search_resp = auth_client.get("/search?q=test")
+        match = re.search(r'name="csrf_token"\s+value="([^"]+)"', search_resp.text)
+        csrf = match.group(1) if match else ""
+
+        resp = auth_client.post(
+            "/request",
+            data={"video_id": "dQw4w9WgXcQ", "csrf_token": csrf},
+            follow_redirects=False,
+        )
+
+        assert resp.status_code == 303
+        assert resp.headers.get("location", "") == "/pending/dQw4w9WgXcQ"
+        notify_cb.assert_awaited_once()
+        video, profile_id = notify_cb.await_args.args
+        assert video["video_id"] == "dQw4w9WgXcQ"
+        assert video["status"] == "pending"
+        assert video["notified_at"] is None
+        assert profile_id == "default"
+
     def test_request_invalid_video_id(self, auth_client):
         # Get a valid CSRF token so we're testing video ID validation, not CSRF rejection
         search_resp = auth_client.get("/search?q=test")
