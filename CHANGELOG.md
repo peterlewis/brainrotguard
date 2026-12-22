@@ -1,4 +1,20 @@
 # Changelog
+## Unreleased
+
+**Added**
+- One reminder for an unanswered request: if a request is still pending 10 minutes after the parent was notified, the bot replies to the notification with "Still waiting for an answer". Set the delay with `telegram.reminder_minutes` / `BRG_REMINDER_MINUTES`; `0` turns reminders off.
+- The waiting page says what is happening: sending the request, can't reach a grown-up, waiting for approval, or no answer yet. After 5 minutes without an answer the spinner stops and the page offers a way back.
+
+**Fixed**
+- A video request whose Telegram notification could not be sent is no longer lost. The request is marked as not yet delivered and the bot retries every 30 seconds (every 5 minutes after 10 failed tries in a row) until it is sent, including after a restart.
+- Requesting a video no longer waits on Telegram: the waiting page opens at once even when Telegram is slow or unreachable.
+- BrainRotGuard no longer fails to start when Telegram is unreachable. The web app starts without the bot, approved videos play, and the bot tries again every 30 seconds until it connects. A bot token that Telegram rejects still stops it at start.
+
+**Notes**
+- Three columns are added to the `videos` table on first start (`notified_at`, `notify_message_id`, `reminded_at`), and one row to `settings`. Requests that were already pending are marked as delivered and reminded, so nothing is sent for them after the upgrade.
+- `docker-compose.yml` and `docker-compose.example.yml` now pass `BRG_REMINDER_MINUTES` to the container. If you keep your own copy of a compose file, add that line to use the variable.
+- If you go back to an older version and later upgrade again, requests made on the older version that are still pending are announced once more after the upgrade.
+
 ## v1.33.0 - 2026-09-29
 
 **Added**

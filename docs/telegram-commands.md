@@ -40,6 +40,10 @@ After approval, two buttons remain:
 - **Revoke** — revoke approval (video becomes denied)
 - **→ Edu** / **→ Fun** — toggle the video's category without revoking
 
+If the notification cannot be sent, for example because Telegram is unreachable, BrainRotGuard keeps trying until it arrives, including after a restart. Meanwhile the child's waiting page says it can't reach a grown-up.
+
+If a request is still unanswered 10 minutes after the notification arrived, the parent gets one reminder as a reply to it. Change the delay with `telegram.reminder_minutes` or `BRG_REMINDER_MINUTES`; `0` turns reminders off. Requests never expire: a late answer always works.
+
 ## Channel Management
 
 Allowed channels auto-approve all future videos from that channel. Blocked channels auto-deny. Each allowed channel has a category (edu or fun) that determines which time budget it counts against.
