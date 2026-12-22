@@ -168,6 +168,8 @@ TRANSLATIONS: dict[str, str] = {
     "Profile not found.": "Fant ikke profilen.",
     "No pending command.": "Ingen ventende kommando.",
     "No longer pending.": "Ikke lenger ventende.",
+    "Still waiting for an answer: {title}": "Venter fortsatt på svar: {title}",
+    "{name} is still waiting for an answer: {title}": "{name} venter fortsatt på svar: {title}",
     "Invalid callback.": "Ugyldig callback.",
     "Video not found.": "Fant ikke videoen.",
     "Failed to delete profile.": "Kunne ikke slette profilen.",

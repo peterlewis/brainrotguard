@@ -611,3 +611,225 @@ def test_stop_cancels_a_fresh_card_that_is_still_being_sent(harness):
         return [task.done() for task in sending]
 
     assert asyncio.run(run()) == [True]
+
+
+# --- The reminder ---------------------------------------------------
+
+def test_reminder_goes_once_as_a_reply_to_the_card(harness):
+    bot, store, telegram = harness
+    _told(store, message_id=555)
+
+    assert asyncio.run(bot._delivery_pass()) is True
+
+    assert len(telegram.reminders) == 1
+    reminder = telegram.reminders[0]
+    assert reminder["reply_to_message_id"] == 555
+    assert reminder["chat_id"] == -100123456
+    assert reminder["text"] == "⏰ Still waiting for an answer: Test Video"
+    assert "parse_mode" not in reminder
+    assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is not None
+
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert len(telegram.sent) == 1  # no second reminder
+
+
+def test_no_reminder_before_the_delay(harness):
+    bot, store, telegram = harness
+    _told(store, minutes_ago=9)
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert telegram.sent == []
+
+
+def test_no_reminder_when_reminders_are_off(harness):
+    bot, store, telegram = harness
+    bot.config.telegram.reminder_minutes = 0
+    _told(store, minutes_ago=60)
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert telegram.sent == []
+
+
+def test_no_reminder_for_an_answered_request(harness):
+    bot, store, telegram = harness
+    _told(store)
+    store.update_status("dQw4w9WgXcQ", "denied")
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert telegram.sent == []
+
+
+@pytest.mark.parametrize("meanwhile", ["answered", "reminded"])
+def test_no_reminder_for_a_request_dealt_with_since_it_was_listed(harness, meanwhile):
+    bot, store, telegram = harness
+    _told(store)
+    listed = store.get_reminders_due(10)
+    if meanwhile == "answered":
+        store.update_status("dQw4w9WgXcQ", "approved")
+    else:
+        store.mark_reminded("dQw4w9WgXcQ")
+    store.get_reminders_due = lambda minutes: listed  # the loop's list is now stale
+
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert telegram.sent == []
+
+
+def test_reminders_stop_at_the_first_failure(harness):
+    bot, store, telegram = harness
+    _told(store, "older123456", minutes_ago=12)
+    _told(store, "newer123456", minutes_ago=11)
+    telegram.fail = _down(1)
+
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert telegram.sent == []  # the second reminder was not tried: it would have got through
+
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert len(telegram.reminders) == 2
+
+
+def test_reminder_for_a_child_whose_profile_is_gone_leaves_the_name_out(harness):
+    bot, store, telegram = harness
+    store.create_profile("kid2", "Sam")
+    _told(store, profile_id="gone")
+
+    asyncio.run(bot._delivery_pass())
+    assert telegram.reminders[0]["text"] == "⏰ Still waiting for an answer: Test Video"
+
+
+def test_reminder_names_the_child_when_there_are_two_profiles(harness):
+    bot, store, telegram = harness
+    store.create_profile("kid2", "Sam")
+    _told(store, profile_id="kid2")
+
+    asyncio.run(bot._delivery_pass())
+
+    assert telegram.reminders[0]["text"] == "⏰ Sam is still waiting for an answer: Test Video"
+
+
+def test_reminder_copes_with_braces_in_the_title(harness):
+    bot, store, telegram = harness
+    store.add_video("braces12345", "{0} [x] *y* {name}", "Test Channel")
+    store.mark_notified("braces12345", message_id=555)
+    _age(store, "notified_at", "braces12345", "-11 minutes")
+
+    assert asyncio.run(bot._delivery_pass()) is True
+
+    assert telegram.reminders[0]["text"] == "⏰ Still waiting for an answer: {0} [x] *y* {name}"
+
+
+def test_deleted_card_gets_a_fresh_card_as_the_reminder(harness):
+    bot, store, telegram = harness
+    _told(store, message_id=555)
+    telegram.fail = [BadRequest("Message to be replied not found")]
+
+    assert asyncio.run(bot._delivery_pass()) is True
+
+    assert telegram.reminders == []
+    assert len(telegram.cards) == 1
+    row = store.get_video("dQw4w9WgXcQ")
+    assert row["reminded_at"] is not None
+    assert row["notify_message_id"] == 101  # the fresh card
+
+
+def test_told_request_without_a_message_id_gets_a_fresh_card_as_the_reminder(harness):
+    bot, store, telegram = harness
+    _told(store, message_id=None)
+
+    assert asyncio.run(bot._delivery_pass()) is True
+
+    assert len(telegram.cards) == 1
+    assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is not None
+
+
+def test_fresh_card_as_the_reminder_is_recorded_against_the_child_who_asked(harness):
+    bot, store, telegram = harness
+    store.create_profile("kid2", "Sam")
+    _told(store, minutes_ago=1, message_id=555, profile_id="default")  # same video; nothing due yet
+    _told(store, message_id=None, profile_id="kid2")
+
+    assert asyncio.run(bot._delivery_pass()) is True
+
+    assert len(telegram.cards) == 1
+    asked = store.get_video("dQw4w9WgXcQ", profile_id="kid2")
+    assert asked["notify_message_id"] == 101 and asked["reminded_at"] is not None
+    other = store.get_video("dQw4w9WgXcQ", profile_id="default")
+    assert other["notify_message_id"] == 555 and other["reminded_at"] is None
+
+
+@pytest.mark.parametrize("card_deleted", [True, False])
+def test_fresh_card_that_fails_leaves_the_reminder_for_next_time(harness, card_deleted):
+    bot, store, telegram = harness
+    if card_deleted:
+        _told(store, message_id=555)
+        telegram.fail = [BadRequest("Message to be replied not found")] + _down()
+    else:
+        _told(store, message_id=None)
+        telegram.fail = _down()
+
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert telegram.sent == []
+    assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is None
+
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert len(telegram.sent) == 1
+    assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is not None
+
+
+def test_failed_reminder_is_tried_again_next_pass(harness):
+    bot, store, telegram = harness
+    _told(store)
+    telegram.fail = _down(1)
+
+    assert asyncio.run(bot._delivery_pass()) is False
+    assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is None
+
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert len(telegram.reminders) == 1
+
+
+def test_a_card_that_cannot_be_sent_does_not_hold_back_reminders(harness):
+    bot, store, telegram = harness
+    _request(store, "stuck123456", title="Stuck")
+    _told(store, "waiting1234")
+    telegram.fail_if = lambda message: "Stuck" in message["text"]
+
+    assert asyncio.run(bot._delivery_pass()) is False
+
+    assert len(telegram.reminders) == 1
+    assert store.get_video("waiting1234")["reminded_at"] is not None
+
+
+def test_no_reminder_for_requests_that_predate_the_upgrade(harness):
+    bot, store, telegram = harness
+    _request(store)
+    # What the upgrade does to rows that already exist.
+    store.conn.execute("UPDATE videos SET notified_at = requested_at, reminded_at = requested_at")
+    store.conn.commit()
+    _age(store, "notified_at", "dQw4w9WgXcQ", "-30 minutes")
+
+    assert asyncio.run(bot._delivery_pass()) is True
+
+    assert telegram.sent == []
+
+
+def test_reminder_that_went_out_but_could_not_be_recorded_is_not_sent_again(harness, monkeypatch):
+    bot, store, telegram = harness
+    _told(store)
+    record = store.mark_reminded
+    monkeypatch.setattr(store, "mark_reminded", _refuse)
+
+    assert asyncio.run(bot._delivery_pass()) is True    # the reminder went
+    assert asyncio.run(bot._delivery_pass()) is False   # it cannot be recorded yet
+    assert len(telegram.reminders) == 1
+
+    monkeypatch.setattr(store, "mark_reminded", record)
+    assert asyncio.run(bot._delivery_pass()) is True
+    assert len(telegram.reminders) == 1
+    assert store.get_video("dQw4w9WgXcQ")["reminded_at"] is not None
+    assert bot._unrecorded_reminders == set()
+
+
+def test_bot_built_without_a_config_reminds_after_ten_minutes(tmp_path):
+    store = VideoStore(str(tmp_path / "videos.db"))
+    try:
+        bot = BrainRotGuardBot(bot_token="token", admin_chat_id="-100123456", video_store=store)
+        assert bot._reminder_minutes() == 10
+    finally:
+        store.close()

@@ -1,6 +1,6 @@
 """Tests for locale and time formatting helpers."""
 
-from i18n import app_name, format_time, format_time_compact, normalize_time_format
+from i18n import app_name, format_time, format_time_compact, normalize_time_format, t
 
 
 class TestAppName:
@@ -41,3 +41,16 @@ class TestFormatTimeCompact:
 
     def test_compact_24h(self):
         assert format_time_compact("20:00", "en", time_format="24h") == "20"
+
+
+class TestRequestDeliveryStrings:
+    """Norwegian for the waiting page's new states and the reminder."""
+
+    def test_reminder_strings_keep_their_placeholders(self):
+        assert t("nb", "Still waiting for an answer: {title}", title="Sintel") == "Venter fortsatt på svar: Sintel"
+        assert t("nb", "{name} is still waiting for an answer: {title}", name="Sam", title="Sintel") == (
+            "Sam venter fortsatt på svar: Sintel"
+        )
+
+    def test_english_falls_back_to_the_key(self):
+        assert t("en", "Still waiting for an answer: {title}", title="Sintel") == "Still waiting for an answer: Sintel"

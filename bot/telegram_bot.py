@@ -78,6 +78,8 @@ class BrainRotGuardBot(SetupMixin, ApprovalMixin, DeliveryMixin, ChannelMixin, T
         self._start_retry_task = None  # keeps trying to connect while Telegram is unreachable
         # (profile_id, video_id) -> message id of a card that was sent but could not be recorded
         self._unrecorded_cards: dict[tuple[str, str], Optional[int]] = {}
+        # (profile_id, video_id) of a reminder that was sent but could not be recorded
+        self._unrecorded_reminders: set[tuple[str, str]] = set()
         self._delivery_task = None  # the loop that delivers requests
         self._delivery_wake = None  # set to make that loop run a pass now; None while it is not running
         self._delivery_failures: dict[tuple[str, str], int] = {}  # (profile_id, video_id) -> failed tries
