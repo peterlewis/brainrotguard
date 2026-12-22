@@ -84,3 +84,12 @@ class TestRequestDeliveryStrings:
         assert t("nb", "Your request is saved. You can watch something else and check Requests later.") == (
             "Forespørselen din er lagret. Du kan se noe annet og sjekke Forespørsler senere."
         )
+
+
+class TestApprovalCardStrings:
+    def test_norwegian(self):
+        assert t("nb", "Age-restricted on YouTube") == "Aldersbegrenset på YouTube"
+        assert t("nb", "Live now") == "Sendes direkte nå"
+        assert t("nb", "Not started yet") == "Ikke startet ennå"
+        assert t("nb", "Published:") == "Publisert:"
+        assert t("nb", "Live") == "Direkte"

@@ -10,8 +10,12 @@ import aiohttp
 import httpx
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TimedOut
+from telegram.helpers import escape_markdown
 
-from bot.helpers import _md, _channel_md_link, _answer_bg, _edit_msg, MD2
+from bot.helpers import (
+    _md, _answer_bg, _edit_msg, _literal, _unlinked, _channel_link, _description_excerpt, MD2,
+)
+from i18n import format_full_date
 from youtube.extractor import format_duration, THUMB_ALLOWED_HOSTS
 
 logger = logging.getLogger(__name__)
@@ -29,6 +33,27 @@ def _reply_timed_out(error: Exception) -> bool:
     # proxy applies to Telegram's address. It is taken for a late reply instead, because no
     # request is lost by that: cards are still retried, and at most a reminder is missed.
     return isinstance(error, TimedOut) and isinstance(error.__cause__, httpx.ReadTimeout)
+
+
+# One line of a card, in MarkdownV2 and in plain text. A card is built as a list of these, so
+# that its two forms cannot drift apart. The MarkdownV2 is written directly: text from YouTube
+# put through a Markdown converter would have its formatting and links carried out.
+_CardLine = tuple[str, str]
+
+_EMPTY_LINE: _CardLine = ("", "")
+
+
+def _escaped(text: str) -> str:
+    """The app's own words, or a name the parent chose, for a MarkdownV2 message."""
+    return escape_markdown(text, version=2)
+
+
+def _heading_line(text: str) -> _CardLine:
+    return f"*{_escaped(text)}*", text
+
+
+def _field_line(label: str, value: str) -> _CardLine:
+    return f"*{_escaped(label)}* {_literal(value)}", f"{label} {_unlinked(value)}"
 
 
 class ApprovalMixin:
@@ -70,6 +95,63 @@ class ApprovalMixin:
             self._unrecorded_cards.pop(key, None)
         return True
 
+    def _title_and_channel_lines(self, video: dict) -> list[_CardLine]:
+        name = video['channel_name']
+        return [
+            _field_line(self.tr('Title:'), video['title']),
+            (f"*{_escaped(self.tr('Channel:'))}* {_channel_link(name, video.get('channel_id'))}",
+             f"{self.tr('Channel:')} {_unlinked(name)}"),
+        ]
+
+    def _watch_line(self, url: str) -> _CardLine:
+        label = self.tr('Watch on YouTube')
+        return f"[{_escaped(label)}]({url})", f"{label}: {url}"
+
+    def _request_card_lines(self, heading: str, video: dict, yt_link: str) -> list[_CardLine]:
+        """What the card says about a waiting request, from its stored row alone."""
+        live_status = video.get('live_status')
+        is_live = live_status == "is_live"
+        not_started = live_status == "is_upcoming"
+
+        warnings = []
+        if (video.get('age_limit') or 0) >= 18:
+            warnings.append(f"🔞 {self.tr('Age-restricted on YouTube')}")
+        if is_live:
+            warnings.append(f"🔴 {self.tr('Live now')}")
+        if not_started:
+            warnings.append(f"🕒 {self.tr('Not started yet')}")
+
+        lines = [_heading_line(heading), _EMPTY_LINE]
+        if warnings:
+            lines += [(_escaped(warning), warning) for warning in warnings]
+            lines.append(_EMPTY_LINE)
+        lines += self._title_and_channel_lines(video)
+
+        if is_live:
+            lines.append(_field_line(self.tr('Duration:'), self.tr('Live')))
+        elif video.get('duration') or not not_started:
+            lines.append(_field_line(self.tr('Duration:'), format_duration(video.get('duration'))))
+
+        published = format_full_date(video.get('published_on'), self.locale)
+        if published and not not_started:
+            lines.append(_field_line(self.tr('Published:'), published))
+
+        excerpt = _description_excerpt(video.get('description'))
+        if excerpt:
+            # A quote that Telegram shows collapsed until it is tapped.
+            lines.append((f"**>{_literal(excerpt)}||", _unlinked(excerpt)))
+
+        lines.append(self._watch_line(yt_link))
+        return lines
+
+    def _decided_card(self, heading: str, video: dict, duration: str = "") -> str:
+        """The short MarkdownV2 card that replaces a request's card once it has been answered."""
+        lines = [_heading_line(heading), _EMPTY_LINE, *self._title_and_channel_lines(video)]
+        if duration:
+            lines.append(_field_line(self.tr('Duration:'), duration))
+        lines.append(self._watch_line(f"https://www.youtube.com/watch?v={video['video_id']}"))
+        return "\n".join(markdown for markdown, _ in lines)
+
     async def _send_request_card(self, video: dict, profile_id: str = "default"):
         """Send the card with its Approve/Deny buttons and return the sent message.
 
@@ -77,9 +159,6 @@ class ApprovalMixin:
         confirmed in time: another form would then be a second copy.
         """
         video_id = video['video_id']
-        title = video['title']
-        channel_link = _channel_md_link(video['channel_name'], video.get('channel_id'))
-        duration = format_duration(video.get('duration'))
         is_short = video.get('is_short')
         if is_short:
             yt_link = f"https://www.youtube.com/shorts/{video_id}"
@@ -99,7 +178,7 @@ class ApprovalMixin:
         if other and len(profiles) > 1:
             other_profile = self.video_store.get_profile(other["profile_id"])
             other_name = other_profile["display_name"] if other_profile else self.tr("another child")
-            cross_child_note = f"\n_{self.tr('Already approved for {name}', name=other_name)}_"
+            cross_child_note = self.tr('Already approved for {name}', name=other_name)
 
         short_label = f" {self.tr('[SHORT]')}" if is_short else ""
         from_label = self.tr(" from {name}", name=child_name) if child_name else ""
@@ -108,22 +187,11 @@ class ApprovalMixin:
             short_label=short_label,
             from_label=from_label,
         )
-        caption = _md(
-            f"**{request_label}**\n\n"
-            f"**{self.tr('Title:')}** {title}\n"
-            f"**{self.tr('Channel:')}** {channel_link}\n"
-            f"**{self.tr('Duration:')}** {duration}\n"
-            f"[{self.tr('Watch on YouTube')}]({yt_link}){cross_child_note}"
-        )
-        plain_text = (
-            f"{request_label}\n\n"
-            f"{self.tr('Title:')} {title}\n"
-            f"{self.tr('Channel:')} {video['channel_name']}\n"
-            f"{self.tr('Duration:')} {duration}\n"
-            f"{self.tr('Watch on YouTube')}: {yt_link}"
-        )
+        lines = self._request_card_lines(request_label, video, yt_link)
         if cross_child_note:
-            plain_text = f"{plain_text}\n{self.tr('Already approved for {name}', name=other_name)}"
+            lines.append((f"_{_escaped(cross_child_note)}_", cross_child_note))
+        caption = "\n".join(markdown for markdown, _ in lines)
+        plain_text = "\n".join(plain for _, plain in lines)
 
         # Use profile_id in callback data — short enough to fit 64-byte limit
         # Format: action:profile_id:video_id (profile_id max ~20 chars)
@@ -244,15 +312,8 @@ class ApprovalMixin:
         if self.on_video_change:
             self.on_video_change()
 
-        channel_link = _channel_md_link(video['channel_name'], video.get('channel_id'))
-        yt_link = f"https://www.youtube.com/watch?v={video_id}"
-        cat_label = self.cat_label(cat)
-        result_text = _md(
-            f"**{self.tr('AUTO-APPROVED ({category})', category=cat_label)}**\n\n"
-            f"**{self.tr('Title:')}** {video['title']}\n"
-            f"**{self.tr('Channel:')}** {channel_link}\n"
-            f"[{self.tr('Watch on YouTube')}]({yt_link})"
-        )
+        result_text = self._decided_card(
+            self.tr('AUTO-APPROVED ({category})', category=self.cat_label(cat)), video)
         reply_markup = InlineKeyboardMarkup([[
             InlineKeyboardButton(f"↩️ {self.tr('Revoke')}", callback_data=f"revoke:{profile_id}:{video_id}"),
         ]])
@@ -317,9 +378,6 @@ class ApprovalMixin:
             if self.on_video_change:
                 self.on_video_change()
             return
-
-        yt_link = f"https://www.youtube.com/watch?v={video_id}"
-        duration = format_duration(video.get('duration'))
 
         if action == "approve" and video['status'] == 'pending':
             cs.update_status(video_id, "approved")
@@ -394,14 +452,7 @@ class ApprovalMixin:
         if self.on_video_change:
             self.on_video_change()
 
-        channel_link = _channel_md_link(video['channel_name'], video.get('channel_id'))
-        result_text = _md(
-            f"**{status_label}**\n\n"
-            f"**{self.tr('Title:')}** {video['title']}\n"
-            f"**{self.tr('Channel:')}** {channel_link}\n"
-            f"**{self.tr('Duration:')}** {duration}\n"
-            f"[{self.tr('Watch on YouTube')}]({yt_link})"
-        )
+        result_text = self._decided_card(status_label, video, format_duration(video.get('duration')))
 
         if status_label.startswith(self.tr("APPROVED")):
             video = cs.get_video(video_id)
