@@ -525,6 +525,36 @@ def test_loop_survives_a_pass_that_raises(harness, monkeypatch):
     assert calls["n"] >= 2
 
 
+def test_pass_that_raises_counts_as_a_failed_one(harness, monkeypatch):
+    bot, store, telegram = harness
+    results = iter([RuntimeError("boom"), RuntimeError("boom"), True])
+    counts: list[int] = []
+
+    async def fake_pass():
+        result = next(results, True)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def fake_delay(failed_passes):
+        counts.append(failed_passes)
+        return 0.001
+
+    monkeypatch.setattr(bot, "_delivery_pass", fake_pass)
+    monkeypatch.setattr(delivery, "_pass_delay", fake_delay)
+
+    async def run():
+        bot._start_delivery()
+        for _ in range(200):
+            await asyncio.sleep(0.005)
+            if len(counts) >= 3:
+                break
+        await bot._stop_delivery()
+
+    asyncio.run(run())
+    assert counts[:3] == [1, 2, 0]
+
+
 def test_request_arriving_during_a_pass_gets_another_pass_straight_away(harness, monkeypatch):
     bot, store, telegram = harness
     calls = {"n": 0}

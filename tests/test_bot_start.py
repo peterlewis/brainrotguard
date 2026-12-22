@@ -9,7 +9,7 @@ from telegram.error import BadRequest, InvalidToken, NetworkError, RetryAfter, T
 
 import bot.telegram_bot as telegram_bot
 from bot.telegram_bot import BrainRotGuardBot
-from config import Config
+from config import Config, DatabaseConfig, TelegramConfig
 from data.video_store import VideoStore
 
 TOKEN = "123456:secret-token"
@@ -421,6 +421,34 @@ def test_rejected_token_still_stops_the_app_before_the_web_server(start_harness,
         asyncio.run(program.run())
 
     assert served == []
+
+
+@_quiet_import
+def test_web_app_hands_a_request_to_the_delivery_loop_and_sends_nothing_itself(tmp_path, monkeypatch):
+    import main
+    from fastapi import FastAPI
+
+    web = FastAPI()  # setup() changes the web app, so not the one other tests share
+    monkeypatch.setattr(main, "fastapi_app", web)
+    program = main.BrainRotGuard(Config(
+        database=DatabaseConfig(path=str(tmp_path / "videos.db")),
+        telegram=TelegramConfig(bot_token=TOKEN, admin_chat_id="-100123456"),
+    ))
+    asyncio.run(program.setup())
+    handed_over, sent = [], []
+
+    async def send(*args, **kwargs):
+        sent.append(args)
+
+    monkeypatch.setattr(program.bot, "request_delivery", lambda *args: handed_over.append(args))
+    monkeypatch.setattr(program.bot, "notify_new_request", send)
+
+    video = {"video_id": "dQw4w9WgXcQ"}
+    asyncio.run(web.state.notify_callback(video, "kid2"))
+    program.video_store.close()
+
+    assert handed_over == [(video, "kid2")]
+    assert sent == []
 
 
 # --- With the delivery loop ------------------------------------------------------
