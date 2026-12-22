@@ -5,6 +5,13 @@ on:
     branches: [main]
   release:
     types: [published]
+  # Rebuild `edge` every Monday so it picks up new yt-dlp releases, which search and
+  # video lookup need when YouTube changes. A manual run does the same at any time.
+  # After 60 days without repository activity GitHub disables this whole workflow,
+  # pushes and releases included, until it is enabled again on the Actions tab.
+  schedule:
+    - cron: '17 2 * * 1'  # 02:17 UTC
+  workflow_dispatch:
 
 # One run per ref at a time. On main a newer push cancels the older run, so the
 # newest commit is the one that ends up as `edge`. Release runs are never cancelled.
@@ -24,6 +31,9 @@ jobs:
 
   build-and-push:
     needs: tests
+    # A manual run can be started from any branch or tag. Publish only from main:
+    # a run from a release tag would replace that release's image.
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -49,6 +59,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Push to main:      edge, sha-<short commit>
+      # Weekly or manual:  edge only, so sha-<short commit> stays the image its push built
       # Release:           semver tags, plus latest unless it is a pre-release
       - name: Extract image tags
         id: meta
@@ -73,5 +84,9 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # requirements.txt sets only a minimum yt-dlp, so a cached pip layer keeps the
+          # old one. Weekly and manual runs rebuild every layer and still save the cache,
+          # so later pushes start from the new layers.
+          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
