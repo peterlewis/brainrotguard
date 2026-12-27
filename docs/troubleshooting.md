@@ -28,6 +28,11 @@
 - yt-dlp may need updating. Rebuild the container: `docker compose up -d --build`
 - YouTube occasionally changes their site, which temporarily breaks yt-dlp until they release an update.
 
+**A channel's new videos turn up late, and the log says `Channel fetch timed out`**
+- A firewall may be blocking one of YouTube's addresses. Intrusion prevention with threat lists can do this by mistake: YouTube has several addresses, so most requests still work.
+- Look for blocked traffic from the BrainRotGuard server to `www.youtube.com` in the firewall's log, and add an exception for the address.
+- If nothing is blocked and the connection is slow, raise `ydl_timeout` (or `BRG_YDL_TIMEOUT`).
+
 **The kid's tablet can still reach youtube.com**
 - DNS changes can take a few minutes to propagate. Try clearing the tablet's DNS cache or restarting its WiFi.
 - Make sure the DNS blocker is applied to the right device/network.

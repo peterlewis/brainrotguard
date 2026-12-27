@@ -74,7 +74,9 @@ def _ydl_opts() -> dict:
         'extract_flat': False,
         'skip_download': True,
         'ignore_no_formats_error': True,
-        'socket_timeout': _YDL_TIMEOUT,
+        # yt-dlp tries YouTube's addresses in turn and gives each one this long, so one
+        # that doesn't answer must not use up the time for the whole lookup.
+        'socket_timeout': max(5, _YDL_TIMEOUT / 6),
     }
 
 
