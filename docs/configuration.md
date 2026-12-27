@@ -34,7 +34,7 @@ youtube:
   search_max_results: 50         # max results per search
   channel_cache_results: 200     # videos to cache per allowed channel
   channel_cache_ttl: 1800        # seconds between channel refreshes (default 30 min)
-  ydl_timeout: 30                # seconds — max time for a single yt-dlp operation
+  ydl_timeout: 30                # seconds — max time for a single yt-dlp operation; YouTube gets a sixth of it (at least 5) to answer each request
 
 database:
   path: db/videos.db
